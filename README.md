@@ -9,12 +9,12 @@ _Customize Star Citizen's localization strings._
 - **Inline editing with live preview** — double-click any cell to edit; preview pane renders loc-tokens (line breaks, EM3/EM4 emphasis, mission placeholders) as styled HTML.
 - **Column filters** — filter Category, Favourite, and Status values, and match text using Contains, Exact, Starts with, or Excludes.
 - **Detachable log viewer** — monitor extraction and generation in a separate non-modal window without losing the log buffer.
-- **Launcher menu heading** — rename the heading shown in the Star Citizen launcher; optionally show the Open Strings version suffix.
+- **Launcher menu heading** — customize the heading or reset it to the active patch's stock text; the Open Strings version suffix is optional.
 - **Auto-generated enhancements** — stat overlays for ships, components, weapons, armor and suits,
   missions, journal entries, and commodity crafting. Mission descriptions show configured
   post-success personal cooldowns, including contract overrides even when the initial availability
   flag is off, and abandonment cooldowns when re-acceptance is allowed; recorded variations are
-  included. When source data is available, mission details also show rank and named-chain
+  included. When source data is available, mission details also show rank
   requirements, static availability, combat encounters, and possible destinations across intro
   and nested contract variants.
 - **Safe apply** — timestamped backups before every write, automatic rollback on validation mismatch, up to 5 backups per channel.

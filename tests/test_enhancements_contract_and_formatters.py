@@ -1337,10 +1337,9 @@ def test_generated_mission_details_show_rank_and_named_chain_requirements(gen_mo
     assert "Rank Requirements (varies by variant)" in details
     assert "Target_Stanton_First: Minimum Standing: Veteran Contractor, Maximum Standing: Guildmaster" in details
     assert "Target_Stanton_Second: Minimum Standing: Senior Contractor" in details
-    assert "Completed Contract Prerequisites (varies by variant)" in details
-    assert "Target_Stanton_First: Unique prerequisite mission" in details
-    assert "Target_Stanton_Second: Second prerequisite mission" in details
-    assert details.count("Unique prerequisite mission") == 1
+    assert "Completed Contract Prerequisites" not in details
+    assert "Unique prerequisite mission" not in details
+    assert "Second prerequisite mission" not in details
     assert "Ambiguous mission" not in details
     assert "Excluded mission" not in details
     assert "ambiguous-tag" not in details
@@ -1586,7 +1585,7 @@ def test_generated_nested_subcontract_details_use_child_description_and_inherite
     assert "Parent Destination" not in child_details
     assert "<EM4>Minimum Standing:</EM4> Senior Contractor" in child_details
     assert "<EM4>Maximum Standing:</EM4> Veteran Contractor" in child_details
-    assert "Completed Contract Prerequisites:</EM4> Prerequisite mission" in child_details
+    assert "Completed Contract Prerequisites" not in child_details
     assert "MISSION COOLDOWNS" in output["parent_desc"]
 
 
@@ -1644,7 +1643,7 @@ def test_titleless_contract_still_generates_nested_description_details(gen_modul
     assert "Personal cooldown after success:</EM4> 45 min (variation: 5 min)" in details
     assert "Abandoned cooldown:</EM4> 10 min" in details
     assert "Minimum Standing:</EM4> Veteran Contractor" in details
-    assert "Completed Contract Prerequisites:</EM4> Prerequisite mission" in details
+    assert "Completed Contract Prerequisites" not in details
     assert "titleless_title" not in output
 
 

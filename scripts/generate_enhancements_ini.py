@@ -999,20 +999,6 @@ def _mission_requirement_lines(
             rank_by_variant.append(f"{label}: {', '.join(parts) or 'No rank requirement'}")
         lines.append("<EM4>Rank Requirements (varies by variant):</EM4> " + "; ".join(dict.fromkeys(rank_by_variant)))
 
-    prerequisite_specs = {frozenset(req[6]) for req in requirements}
-    if len(prerequisite_specs) == 1 and prerequisite_specs and next(iter(prerequisite_specs)):
-        names = sorted(next(iter(prerequisite_specs)))
-        lines.append(f"<EM4>Completed Contract Prerequisites:</EM4> {', '.join(names)}")
-    elif any(req[6] for req in requirements):
-        prerequisites_by_variant = []
-        for requirement in requirements:
-            label = requirement[1] or requirement[0] or "Variant"
-            prerequisite_text = ", ".join(sorted(requirement[6])) or "No named prerequisite"
-            prerequisites_by_variant.append(f"{label}: {prerequisite_text}")
-        lines.append(
-            "<EM4>Completed Contract Prerequisites (varies by variant):</EM4> "
-            + "; ".join(dict.fromkeys(prerequisites_by_variant))
-        )
     return lines
 
 

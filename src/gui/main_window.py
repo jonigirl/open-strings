@@ -1292,9 +1292,10 @@ class MainWindow(QMainWindow):
         entry = self._menu_heading_entry()
         if entry is None:
             return
-        entry.custom_value = ""
-        entry.status = "Unmodified"
-        self.menu_heading_input.setText(entry.original_value)
+        stock_value = self.default_values.get(entry.key, entry.original_value)
+        entry.custom_value = stock_value if stock_value != entry.original_value else ""
+        entry.status = "Modified" if entry.custom_value else "Unmodified"
+        self.menu_heading_input.setText(stock_value)
         self.apply_filters()
         self._update_status_bar()
         self._save_user_edits()

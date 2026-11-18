@@ -32,8 +32,9 @@ When extraction finishes, the extracted `base.ini` is loaded into the table auto
 ### Launcher Menu Heading
 
 The **Menu Heading** field above the table changes the heading shown at the top of
-the Star Citizen launcher menu. Click **Reset** to restore the stock heading. By
-default, Open Strings appends its version when you apply changes; clear **Show Open
+the Star Citizen launcher menu. Click **Reset** to restore the stock heading from
+the active channel's extracted game patch. By default, Open Strings appends its
+version when you apply changes; clear **Show Open
 Strings version** to keep the heading exactly as you entered it.
 
 ## 3. Preview Pane

@@ -112,6 +112,33 @@ def test_clear_filters_resets_basic_search():
     window.apply_filters.assert_called_once()
 
 
+@pytest.mark.parametrize("baseline,expected_override", [("Enhanced heading", "CIG heading"), ("CIG heading", "")])
+def test_reset_menu_heading_uses_stock_value(baseline, expected_override):
+    entry = StringEntry(
+        key="Frontend_PU_Version",
+        source_file="global",
+        category="Other",
+        original_value=baseline,
+        custom_value="Custom heading",
+        status="Modified",
+    )
+    window = SimpleNamespace(
+        _menu_heading_entry=lambda: entry,
+        default_values={entry.key: "CIG heading"},
+        menu_heading_input=Mock(),
+        apply_filters=Mock(),
+        _update_status_bar=Mock(),
+        _save_user_edits=Mock(),
+    )
+
+    MainWindow._reset_menu_heading(window)
+
+    assert entry.custom_value == expected_override
+    assert entry.status == ("Modified" if expected_override else "Unmodified")
+    window.menu_heading_input.setText.assert_called_once_with("CIG heading")
+    window._save_user_edits.assert_called_once()
+
+
 def test_basic_global_search_ignores_hidden_advanced_filters():
     entry = StringEntry(
         key="sample",

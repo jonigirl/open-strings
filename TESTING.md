@@ -135,8 +135,9 @@ uv run pytest tests/ --tb=short
    repopulation after completion versus abandonment; the game has no native timer
    display. Also check temporary blueprint access and vehicle rentals: temporary
    access must not be labelled as permanent ownership, and rentals must include duration.
-   For missions with the relevant records, verify rank and named prerequisites, static
-   availability, combat encounter summaries, and possible destination pools. Treat pool
+   For missions with the relevant records, verify rank requirements, static
+   availability, combat encounter summaries, and possible destination pools. Confirm
+   completed-contract prerequisite lists are absent after regeneration. Treat pool
    contents as candidates, not guaranteed spawns or routes.
 7. Disable a category and regenerate. Confirm it does not force a full rebuild,
    then re-enable it and confirm current output returns with saved overrides intact.
@@ -153,6 +154,8 @@ uv run pytest tests/ --tb=short
 16. Export an Applied loc-pack and a Shared loc-pack. Confirm both ZIPs contain a root `global.ini`; Applied packages the current applied file, including its user edits. Shared includes base localization and enabled enhancements but excludes `user.ini` edits and the Open Strings version stamp. Confirm game files and source INIs remain unchanged. If an enabled enhancement file is missing, Shared export must fail clearly without creating a partial ZIP.
 17. For selected LIVE in-game rendering checks, deliberately Apply with a backup first, then inspect representative ship, component/weapon, armor, mission, and commodity enhancements. Restore the verified backup afterward and confirm the original game file is restored.
 18. Test optional "My edits and backups" cleanup only with a disposable user-data folder; verify unrelated shared files remain untouched.
+19. In Advanced view, edit **Menu Heading**, then click **Reset**. Confirm it matches the active channel's stock heading and persists after restarting. The **Show Open Strings version** setting should be unchanged.
+20. Open the **About** tab. Confirm the title shows the installed version and the feature summary is current. The old subtitle, fork notice, project introduction, and acknowledgements should not appear.
 
 Repeat the generation checks on LIVE separately. Each channel has its own cache
 and requires its own first-run rebuild. Do not apply to the game during initial
