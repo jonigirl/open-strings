@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import builtins
 import importlib.util
 import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from src.utils import enhancement_formatters
@@ -64,6 +66,59 @@ def _write_mission_tag_records(records_dir: Path, tags: dict[str, str]) -> None:
 
 def test_enhancement_output_map_matches_app_constants(gen_module):
     assert gen_module.ENHANCEMENT_OUTPUT_FILES == ENHANCEMENTS_FILES
+
+
+def test_documents_dir_non_windows_skips_winreg(gen_module, monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    monkeypatch.setattr(gen_module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(gen_module.Path, "home", lambda: home)
+    original_import = builtins.__import__
+
+    def reject_winreg(name, *args, **kwargs):
+        if name == "winreg":
+            raise AssertionError("winreg must not be imported on non-Windows")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", reject_winreg)
+
+    assert gen_module._get_documents_dir() == home / "Documents"
+
+
+def test_documents_dir_windows_registry_success_closes_key(gen_module, monkeypatch, tmp_path):
+    key = object()
+    registry_root = object()
+    documents = tmp_path / "User Documents"
+    closed_keys = []
+    fake_winreg = SimpleNamespace(
+        HKEY_CURRENT_USER=registry_root,
+        OpenKey=lambda root, path: key,
+        QueryValueEx=lambda opened_key, name: (str(documents), 0),
+        CloseKey=closed_keys.append,
+    )
+    monkeypatch.setattr(gen_module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+
+    assert gen_module._get_documents_dir() == documents
+    assert closed_keys == [key]
+
+
+def test_documents_dir_windows_registry_oserror_falls_back(gen_module, monkeypatch, tmp_path):
+    home = tmp_path / "home"
+
+    def fail_open_key(root, path):
+        raise OSError("registry unavailable")
+
+    fake_winreg = SimpleNamespace(
+        HKEY_CURRENT_USER=object(),
+        OpenKey=fail_open_key,
+        QueryValueEx=lambda key, name: ("unused", 0),
+        CloseKey=lambda key: None,
+    )
+    monkeypatch.setattr(gen_module, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(gen_module.Path, "home", lambda: home)
+    monkeypatch.setitem(sys.modules, "winreg", fake_winreg)
+
+    assert gen_module._get_documents_dir() == home / "Documents"
 
 
 @pytest.mark.parametrize("class_names", [("Example", "Variant"), ("Primary", "Example")])
@@ -1290,6 +1345,307 @@ def test_generated_mission_details_show_rank_and_named_chain_requirements(gen_mo
     assert "Excluded mission" not in details
     assert "ambiguous-tag" not in details
     assert "unresolved-tag" not in details
+
+
+def test_generated_mission_details_include_career_intro_contract(gen_module, tmp_path):
+    forge = tmp_path / "forge"
+    contractgen_dir = forge / "raw" / "libs" / "foundry" / "records" / "contracts" / "contractgenerator"
+    contractgen_dir.mkdir(parents=True)
+    (contractgen_dir / "intro.xml").write_text(
+        """
+        <Root>
+          <ContractGeneratorHandler_Career debugName="Career_Stanton">
+            <defaultAvailability hasPersonalCooldown="1" personalCooldownTime="20" />
+            <introContracts>
+              <Contract debugName="Career_Stanton_Intro">
+                <ContractStringParam param="Title" value="@intro_title" />
+                <ContractStringParam param="Description" value="@intro_desc" />
+              </Contract>
+            </introContracts>
+          </ContractGeneratorHandler_Career>
+        </Root>
+        """,
+        encoding="utf-8",
+    )
+    base_ini = tmp_path / "base.ini"
+    base_ini.write_text("intro_title=Career introduction\nintro_desc=Intro description", encoding="utf-8")
+
+    gen_module.main(base_ini, forge, categories={"mission_rewards"}, max_workers=1)
+
+    output = gen_module.parse_ini(tmp_path / "mission_rewards_enhancements.ini")
+    assert output["intro_desc"].startswith("Intro description")
+    assert "Personal cooldown after success:</EM4> 20 min" in output["intro_desc"]
+
+
+def test_generated_mission_details_include_linear_pvp_and_tutorial_contracts(gen_module, tmp_path):
+    forge = tmp_path / "forge"
+    records = forge / "raw" / "libs" / "foundry" / "records"
+    contractgen_dir = records / "contracts" / "contractgenerator"
+    templates_dir = records / "contracts" / "contracttemplates"
+    contractgen_dir.mkdir(parents=True)
+    templates_dir.mkdir(parents=True)
+    (contractgen_dir / "handlers.xml").write_text(
+        """
+        <Root>
+          <ContractGeneratorHandler_LinearSeries debugName="Eckhart_Stanton">
+            <defaultAvailability onceOnly="1" hasPersonalCooldown="1" personalCooldownTime="25" />
+            <contracts>
+              <Contract debugName="Eckhart_Stanton_CaptureGang">
+                <ContractStringParam param="Title" value="@linear_title" />
+                <ContractStringParam param="Description" value="@linear_desc" />
+              </Contract>
+            </contracts>
+          </ContractGeneratorHandler_LinearSeries>
+          <ContractGeneratorHandler_PVPBountyDef debugName="NorthRock_Stanton">
+            <defaultAvailability onceOnly="1" hasPersonalCooldown="1" personalCooldownTime="35" />
+            <PVPBountyContract debugName="NorthRock_Stanton_Bounty">
+              <Contract debugName="NorthRock_Stanton_Bounty_One">
+                <ContractStringParam param="Title" value="@pvp_title" />
+                <ContractStringParam param="Description" value="@pvp_desc" />
+              </Contract>
+              <Contract debugName="NorthRock_Stanton_Bounty_Two">
+                <ContractStringParam param="Title" value="@pvp_title_two" />
+                <ContractStringParam param="Description" value="@pvp_desc_two" />
+              </Contract>
+            </PVPBountyContract>
+          </ContractGeneratorHandler_PVPBountyDef>
+          <ContractGeneratorHandler_TutorialSeriesDef debugName="Tutorial_Stanton">
+            <defaultAvailability onceOnly="1" hasPersonalCooldown="1" personalCooldownTime="45" />
+            <contracts>
+              <Contract debugName="Tutorial_Stanton_Intro_One" template="tutorial-template-one" />
+              <Contract debugName="Tutorial_Stanton_Intro_Two" template="tutorial-template-two" />
+            </contracts>
+          </ContractGeneratorHandler_TutorialSeriesDef>
+        </Root>
+        """,
+        encoding="utf-8",
+    )
+    (templates_dir / "tutorial_one.xml").write_text(
+        '<ContractTemplate __ref="tutorial-template-one">'
+        '<LocID value="@Tutorial01_MissionTitle" /><LocID value="@Tutorial01_MissionDesc" />'
+        "</ContractTemplate>",
+        encoding="utf-8",
+    )
+    (templates_dir / "tutorial_two.xml").write_text(
+        '<ContractTemplate __ref="tutorial-template-two">'
+        '<LocID value="@Tutorial02_MissionTitle" /><LocID value="@Tutorial02_MissionDesc" />'
+        "</ContractTemplate>",
+        encoding="utf-8",
+    )
+    base_ini = tmp_path / "base.ini"
+    base_ini.write_text(
+        "\n".join(
+            (
+                "linear_title=Linear mission",
+                "linear_desc=Linear description",
+                "pvp_title=PVP bounty",
+                "pvp_desc=PVP description",
+                "pvp_title_two=Second PVP bounty",
+                "pvp_desc_two=Second PVP description",
+                "Tutorial01_MissionTitle=First tutorial mission",
+                "Tutorial01_MissionDesc=First tutorial description",
+                "Tutorial02_MissionTitle=Second tutorial mission",
+                "Tutorial02_MissionDesc=Second tutorial description",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    gen_module.main(base_ini, forge, categories={"mission_rewards"}, max_workers=1)
+
+    output = gen_module.parse_ini(tmp_path / "mission_rewards_enhancements.ini")
+    assert output["linear_title"].startswith("Linear mission")
+    assert "Mission Type:</EM4> Unique" in output["linear_desc"]
+    assert "Personal cooldown after success:</EM4> 25 min" in output["linear_desc"]
+    assert output["pvp_title"].startswith("PVP bounty")
+    assert "Mission Type:</EM4> Unique" in output["pvp_desc"]
+    assert "Personal cooldown after success:</EM4> 35 min" in output["pvp_desc"]
+    assert output["pvp_title_two"].startswith("Second PVP bounty")
+    assert output["pvp_desc_two"].startswith("Second PVP description")
+    assert "Mission Type:</EM4> Unique" in output["pvp_desc_two"]
+    assert output["Tutorial01_MissionTitle"].startswith("First tutorial mission")
+    assert "Mission Type:</EM4> Unique, Starter" in output["Tutorial01_MissionDesc"]
+    assert "Personal cooldown after success:</EM4> 45 min" in output["Tutorial01_MissionDesc"]
+    assert output["Tutorial02_MissionTitle"].startswith("Second tutorial mission")
+    assert "Mission Type:</EM4> Unique, Starter" in output["Tutorial02_MissionDesc"]
+
+
+def test_generated_nested_subcontract_details_use_child_description_and_inherited_metadata(gen_module, tmp_path):
+    forge = tmp_path / "forge"
+    records = forge / "raw" / "libs" / "foundry" / "records"
+    contractgen_dir = records / "contracts" / "contractgenerator"
+    standings_dir = records / "reputation" / "standings"
+    contractgen_dir.mkdir(parents=True)
+    standings_dir.mkdir(parents=True)
+    (standings_dir / "parent.xml").write_text(
+        '<Standing __ref="standing-parent" displayName="@rank_parent" />',
+        encoding="utf-8",
+    )
+    (standings_dir / "child.xml").write_text(
+        '<Standing __ref="standing-child" displayName="@rank_child" />',
+        encoding="utf-8",
+    )
+    _write_mission_location_records(
+        records,
+        {"locality-stanton": ("star-stanton",)},
+        {"star-stanton": "star_stanton_name"},
+    )
+    _write_mission_tag_records(
+        records,
+        {"tag-easy": "Easy", "tag-parent": "ParentDestination", "tag-child": "ChildDestination"},
+    )
+    (contractgen_dir / "nested.xml").write_text(
+        """
+        <Root>
+          <ContractGeneratorHandler_List debugName="Handler_Stanton">
+            <defaultAvailability hasPersonalCooldown="1" personalCooldownTime="20"
+              personalCooldownTimeVariation="2" canReacceptAfterAbandoning="1"
+              abandonedCooldownTime="10">
+              <prerequisites><ContractPrerequisite_Locality localityAvailable="locality-stanton" /></prerequisites>
+            </defaultAvailability>
+            <propertyOverrides>
+              <MissionProperty missionVariableName="MissionTargets_BP">
+                <value><MissionPropertyValue_ShipSpawnDescriptions><spawnDescriptions>
+                  <SpawnDescription_ShipGroup Name="Target"><ships><SpawnDescription_ShipOptions><options>
+                    <SpawnDescription_Ship concurrentAmount="1"><tags><tags>
+                      <Reference value="tag-easy" />
+                    </tags></tags></SpawnDescription_Ship>
+                  </options></SpawnDescription_ShipOptions></ships></SpawnDescription_ShipGroup>
+                </spawnDescriptions></MissionPropertyValue_ShipSpawnDescriptions></value>
+              </MissionProperty>
+              <MissionProperty missionVariableName="DropoffLocation_BP1" extendedTextToken="Destination">
+                <value><MissionPropertyValue_Location><matchConditions>
+                  <DataSetMatchCondition_TagSearch><tagSearch><TagSearchTerm><positiveTags>
+                    <Reference value="tag-parent" />
+                  </positiveTags></TagSearchTerm></tagSearch></DataSetMatchCondition_TagSearch>
+                </matchConditions></MissionPropertyValue_Location></value>
+              </MissionProperty>
+            </propertyOverrides>
+            <Contract debugName="ParentContract" minStanding="standing-parent">
+              <ContractStringParam param="Title" value="@parent_title" />
+              <ContractStringParam param="Description" value="@parent_desc" />
+              <ContractPrerequisite_CompletedContractTags>
+                <requiredCompletedContractTags><tags><Reference value="unlock-tag" /></tags></requiredCompletedContractTags>
+              </ContractPrerequisite_CompletedContractTags>
+              <subContracts><SubContract debugName="ChildLeaf" maxStanding="standing-child">
+                <stringParamOverrides>
+                  <ContractStringParam param="Title" value="@child_title" />
+                  <ContractStringParam param="Description" value="@child_desc" />
+                </stringParamOverrides>
+                <paramOverrides><intParamOverrides>
+                  <ContractIntParam param="PersonalCooldownTime" value="45" />
+                  <ContractIntParam param="PersonalCooldownTimeVariation" value="5" />
+                </intParamOverrides></paramOverrides>
+                <propertyOverrides>
+                  <MissionProperty missionVariableName="DropoffLocation_BP1" extendedTextToken="Destination">
+                    <value><MissionPropertyValue_Location><matchConditions>
+                      <DataSetMatchCondition_TagSearch><tagSearch><TagSearchTerm><positiveTags>
+                        <Reference value="tag-child" />
+                      </positiveTags></TagSearchTerm></tagSearch></DataSetMatchCondition_TagSearch>
+                    </matchConditions></MissionPropertyValue_Location></value>
+                  </MissionProperty>
+                </propertyOverrides>
+              </SubContract></subContracts>
+            </Contract>
+            <Contract debugName="PrerequisiteSource">
+              <ContractStringParam param="Title" value="@prerequisite_title" />
+              <ContractResult_CompletionTag tag="unlock-tag" />
+            </Contract>
+          </ContractGeneratorHandler_List>
+        </Root>
+        """,
+        encoding="utf-8",
+    )
+    base_ini = tmp_path / "base.ini"
+    base_ini.write_text(
+        "\n".join(
+            (
+                "parent_title=Parent mission",
+                "parent_desc=Parent description",
+                "child_title=Child mission",
+                "child_desc=Child description",
+                "prerequisite_title=Prerequisite mission",
+                "rank_parent=Senior Contractor",
+                "rank_child=Veteran Contractor",
+                "star_stanton_name=Stanton",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    gen_module.main(base_ini, forge, categories={"mission_rewards"}, max_workers=1)
+
+    output = gen_module.parse_ini(tmp_path / "mission_rewards_enhancements.ini")
+    child_details = output["child_desc"]
+    assert child_details.startswith("Child description")
+    assert "Personal cooldown after success:</EM4> 45 min (variation: 5 min)" in child_details
+    assert "Abandoned cooldown:</EM4> 10 min" in child_details
+    assert "Static availability locations:</EM4> Stanton" in child_details
+    assert "Target (1 ship; filters: Easy)" in child_details
+    assert "Possible Dropoff (order 1) pool: criteria: Child Destination" in child_details
+    assert "Parent Destination" not in child_details
+    assert "<EM4>Minimum Standing:</EM4> Senior Contractor" in child_details
+    assert "<EM4>Maximum Standing:</EM4> Veteran Contractor" in child_details
+    assert "Completed Contract Prerequisites:</EM4> Prerequisite mission" in child_details
+    assert "MISSION COOLDOWNS" in output["parent_desc"]
+
+
+def test_titleless_contract_still_generates_nested_description_details(gen_module, tmp_path):
+    forge = tmp_path / "forge"
+    records = forge / "raw" / "libs" / "foundry" / "records"
+    contractgen_dir = records / "contracts" / "contractgenerator"
+    standings_dir = records / "reputation" / "standings"
+    contractgen_dir.mkdir(parents=True)
+    standings_dir.mkdir(parents=True)
+    (standings_dir / "standing.xml").write_text(
+        '<Standing __ref="standing-veteran" displayName="@rank_veteran" />',
+        encoding="utf-8",
+    )
+    (contractgen_dir / "titleless.xml").write_text(
+        """
+        <Root>
+          <ContractGeneratorHandler_List debugName="Titleless_Stanton">
+            <defaultAvailability hasPersonalCooldown="1" personalCooldownTime="20"
+              canReacceptAfterAbandoning="1" abandonedCooldownTime="10" />
+            <Contract debugName="TitlelessContract" minStanding="standing-veteran">
+              <ContractStringParam param="Description" value="@titleless_desc" />
+              <ContractPrerequisite_CompletedContractTags>
+                <requiredCompletedContractTags><tags><Reference value="unlock-tag" /></tags></requiredCompletedContractTags>
+              </ContractPrerequisite_CompletedContractTags>
+              <subContracts><SubContract debugName="TitlelessLeaf">
+                <paramOverrides><intParamOverrides>
+                  <ContractIntParam param="PersonalCooldownTime" value="45" />
+                  <ContractIntParam param="PersonalCooldownTimeVariation" value="5" />
+                </intParamOverrides></paramOverrides>
+              </SubContract></subContracts>
+            </Contract>
+            <Contract debugName="PrerequisiteSource">
+              <ContractStringParam param="Title" value="@prerequisite_title" />
+              <ContractResult_CompletionTag tag="unlock-tag" />
+            </Contract>
+          </ContractGeneratorHandler_List>
+        </Root>
+        """,
+        encoding="utf-8",
+    )
+    base_ini = tmp_path / "base.ini"
+    base_ini.write_text(
+        "titleless_desc=Titleless mission description\n"
+        "rank_veteran=Veteran Contractor\n"
+        "prerequisite_title=Prerequisite mission\n",
+        encoding="utf-8",
+    )
+
+    gen_module.main(base_ini, forge, categories={"mission_rewards"}, max_workers=1)
+
+    output = gen_module.parse_ini(tmp_path / "mission_rewards_enhancements.ini")
+    details = output["titleless_desc"]
+    assert details.startswith("Titleless mission description")
+    assert "Personal cooldown after success:</EM4> 45 min (variation: 5 min)" in details
+    assert "Abandoned cooldown:</EM4> 10 min" in details
+    assert "Minimum Standing:</EM4> Veteran Contractor" in details
+    assert "Completed Contract Prerequisites:</EM4> Prerequisite mission" in details
+    assert "titleless_title" not in output
 
 
 @pytest.mark.parametrize(

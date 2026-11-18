@@ -135,6 +135,9 @@ uv run pytest tests/ --tb=short
    repopulation after completion versus abandonment; the game has no native timer
    display. Also check temporary blueprint access and vehicle rentals: temporary
    access must not be labelled as permanent ownership, and rentals must include duration.
+   For missions with the relevant records, verify rank and named prerequisites, static
+   availability, combat encounter summaries, and possible destination pools. Treat pool
+   contents as candidates, not guaranteed spawns or routes.
 7. Disable a category and regenerate. Confirm it does not force a full rebuild,
    then re-enable it and confirm current output returns with saved overrides intact.
 8. Start a tool download from Config and press Esc or Cancel. The dialog shows

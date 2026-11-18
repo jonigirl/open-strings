@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mission cooldowns include configured contract and nested-subcontract overrides.
 - Mission details can show rank and named-chain requirements, static availability,
   combat encounter groups, and possible destination criteria when available in
-  game data; variant differences are preserved.
+  game data; variant differences are preserved across intro and nested contract
+  descriptions as well.
 
 ## [1.5.3] - 2026-11-16
 

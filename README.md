@@ -10,7 +10,13 @@ _Customize Star Citizen's localization strings._
 - **Column filters** — filter Category, Favourite, and Status values, and match text using Contains, Exact, Starts with, or Excludes.
 - **Detachable log viewer** — monitor extraction and generation in a separate non-modal window without losing the log buffer.
 - **Launcher menu heading** — rename the heading shown in the Star Citizen launcher; optionally show the Open Strings version suffix.
-- **Auto-generated enhancements** — stat overlays for ships, components, weapons, armor and suits, missions, journal entries, and commodity crafting. Mission descriptions show configured post-success personal cooldowns, including contract overrides even when the initial availability flag is off, and abandonment cooldowns when re-acceptance is allowed; recorded variations are included. When mission records provide them, details also show rank and named-chain requirements, static availability, combat encounter groups, and possible destination criteria.
+- **Auto-generated enhancements** — stat overlays for ships, components, weapons, armor and suits,
+  missions, journal entries, and commodity crafting. Mission descriptions show configured
+  post-success personal cooldowns, including contract overrides even when the initial availability
+  flag is off, and abandonment cooldowns when re-acceptance is allowed; recorded variations are
+  included. When source data is available, mission details also show rank and named-chain
+  requirements, static availability, combat encounters, and possible destinations across intro
+  and nested contract variants.
 - **Safe apply** — timestamped backups before every write, automatic rollback on validation mismatch, up to 5 backups per channel.
 
 ## Data And Cache
