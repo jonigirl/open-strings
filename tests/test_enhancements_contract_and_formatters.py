@@ -28,6 +28,40 @@ def _xml(s: str) -> ET.Element:
     return ET.fromstring(s)
 
 
+def _write_mission_location_records(
+    records_dir: Path,
+    localities: dict[str, tuple[str, ...]],
+    star_names: dict[str, str],
+) -> None:
+    starmap_dir = records_dir / "starmap"
+    locality_dir = records_dir / "missiondata" / "pu_missionlocality"
+    starmap_dir.mkdir(parents=True, exist_ok=True)
+    locality_dir.mkdir(parents=True, exist_ok=True)
+
+    for location_ref, name_key in star_names.items():
+        (starmap_dir / f"{location_ref}.xml").write_text(
+            f'<StarMap __ref="{location_ref}" name="@{name_key}" />',
+            encoding="utf-8",
+        )
+
+    for locality_ref, location_refs in localities.items():
+        references = "".join(f'<Reference value="{location_ref}" />' for location_ref in location_refs)
+        (locality_dir / f"{locality_ref}.xml").write_text(
+            f'<MissionLocality __ref="{locality_ref}"><availableLocations>{references}</availableLocations></MissionLocality>',
+            encoding="utf-8",
+        )
+
+
+def _write_mission_tag_records(records_dir: Path, tags: dict[str, str]) -> None:
+    tag_dir = records_dir / "tagdatabase"
+    tag_dir.mkdir(parents=True, exist_ok=True)
+    for tag_ref, tag_name in tags.items():
+        (tag_dir / f"{tag_ref}.xml").write_text(
+            f'<Tag __ref="{tag_ref}" tagName="{tag_name}" />',
+            encoding="utf-8",
+        )
+
+
 def test_enhancement_output_map_matches_app_constants(gen_module):
     assert gen_module.ENHANCEMENT_OUTPUT_FILES == ENHANCEMENTS_FILES
 
@@ -607,6 +641,347 @@ def test_contract_generator_cooldowns_are_collected_by_description(gen_module, t
     }
 
 
+def test_contract_generator_cooldowns_apply_contract_and_nested_subcontract_overrides(gen_module, tmp_path):
+    contractgen_dir = tmp_path / "contractgenerator"
+    contractgen_dir.mkdir()
+    (contractgen_dir / "overrides.xml").write_text(
+        """
+        <Root>
+          <ContractGeneratorHandler_Career debugName="Career">
+            <defaultAvailability hasPersonalCooldown="0" personalCooldownTime="15"
+              personalCooldownTimeVariation="2" canReacceptAfterAbandoning="1"
+              abandonedCooldownTime="30" abandonedCooldownTimeVariation="4" />
+            <CareerContract>
+              <ContractStringParam param="Title" value="@CareerMission_Title" />
+              <ContractStringParam param="Description" value="@CareerMission_Desc" />
+              <paramOverrides>
+                <intParamOverrides>
+                  <ContractIntParam param="PersonalCooldownTime" value="105" />
+                </intParamOverrides>
+              </paramOverrides>
+            </CareerContract>
+          </ContractGeneratorHandler_Career>
+          <ContractGeneratorHandler_List debugName="Nested">
+            <defaultAvailability hasPersonalCooldown="1" personalCooldownTime="15"
+              personalCooldownTimeVariation="2" canReacceptAfterAbandoning="1"
+              abandonedCooldownTime="30" abandonedCooldownTimeVariation="4" />
+            <Contract>
+              <ContractStringParam param="Title" value="@NestedMission_Title" />
+              <ContractStringParam param="Description" value="@NestedMission_Desc" />
+              <paramOverrides>
+                <boolParamOverrides>
+                  <ContractBoolParam param="CanReacceptAfterAbandoning" value="0" />
+                </boolParamOverrides>
+                <intParamOverrides>
+                  <ContractIntParam param="PersonalCooldownTime" value="45" />
+                  <ContractIntParam param="PersonalCooldownTimeVariation" value="3" />
+                </intParamOverrides>
+              </paramOverrides>
+              <subContracts>
+                <SubContract />
+                <SubContract>
+                  <subContracts>
+                    <SubContract>
+                      <boolParamOverrides>
+                        <ContractBoolParam param="CanReacceptAfterAbandoning" value="1" />
+                      </boolParamOverrides>
+                      <intParamOverrides>
+                        <ContractIntParam param="PersonalCooldownTime" value="75" />
+                        <ContractIntParam param="PersonalCooldownTimeVariation" value="5" />
+                        <ContractIntParam param="AbandonedCooldownTime" value="10" />
+                        <ContractIntParam param="AbandonedCooldownTimeVariation" value="2" />
+                      </intParamOverrides>
+                    </SubContract>
+                  </subContracts>
+                </SubContract>
+              </subContracts>
+            </Contract>
+          </ContractGeneratorHandler_List>
+        </Root>
+        """,
+        encoding="utf-8",
+    )
+    cooldowns = {}
+
+    gen_module.scan_contract_generators(contractgen_dir, mission_cooldowns=cooldowns)
+
+    assert cooldowns["CareerMission_Desc"] == {
+        "Personal cooldown after success": {"105 min (variation: 2 min)"},
+        "Abandoned cooldown": {"30 min (variation: 4 min)"},
+    }
+    assert cooldowns["NestedMission_Desc"] == {
+        "Personal cooldown after success": {"45 min (variation: 3 min)", "75 min (variation: 5 min)"},
+        "Abandoned cooldown": {None, "10 min (variation: 2 min)"},
+    }
+
+
+def test_contract_generator_mission_locations_resolve_and_filter_placeholders(gen_module, tmp_path):
+    records_dir = tmp_path / "records"
+    contractgen_dir = records_dir / "contracts" / "contractgenerator"
+    contractgen_dir.mkdir(parents=True)
+    _write_mission_location_records(
+        records_dir,
+        {
+            "locality-nyx": (
+                "star-nyx",
+                "star-blank",
+                "star-generic",
+                "star-placeholder",
+                "star-sentinel",
+                "missing-star",
+            )
+        },
+        {
+            "star-nyx": "Nyx_Key",
+            "star-blank": "Blank_Key",
+            "star-generic": "generic_locations_blank",
+            "star-placeholder": "Placeholder_Key",
+            "star-sentinel": "LOC_EMPTY",
+        },
+    )
+    (contractgen_dir / "mission.xml").write_text(
+        """
+        <Root>
+          <ContractGeneratorHandler_List debugName="NyxVariant">
+            <defaultAvailability>
+              <prerequisites>
+                <ContractPrerequisite_Locality localityAvailable="locality-nyx" />
+                <ContractPrerequisite_Locality localityAvailable="unresolved-locality" />
+              </prerequisites>
+            </defaultAvailability>
+            <Contract debugName="NyxOffer">
+              <ContractStringParam param="Title" value="@ExampleMission_Title" />
+              <ContractStringParam param="Description" value="@ExampleMission_Desc" />
+            </Contract>
+          </ContractGeneratorHandler_List>
+        </Root>
+        """,
+        encoding="utf-8",
+    )
+    loc = {
+        "Nyx_Key": "Nyx",
+        "Blank_Key": "   ",
+        "generic_locations_blank": "",
+        "Placeholder_Key": "<= PLACEHOLDER =>",
+        "LOC_EMPTY": "",
+        "ExampleMission_Desc": "Base mission text",
+    }
+    locations = {}
+
+    gen_module.scan_contract_generators(contractgen_dir, mission_locations=locations, loc=loc)
+    output = {"ExampleMission_Desc": loc["ExampleMission_Desc"]}
+    gen_module._append_mission_locations(output, loc, locations)
+
+    assert "<EM4>Static availability locations:</EM4> Nyx" in output["ExampleMission_Desc"]
+    assert "Blank" not in output["ExampleMission_Desc"]
+    assert "Placeholder" not in output["ExampleMission_Desc"]
+    assert "unresolved-locality" not in output["ExampleMission_Desc"]
+
+
+def test_contract_generator_mission_locations_are_variant_specific(gen_module, tmp_path):
+    records_dir = tmp_path / "records"
+    contractgen_dir = records_dir / "contracts" / "contractgenerator"
+    contractgen_dir.mkdir(parents=True)
+    _write_mission_location_records(
+        records_dir,
+        {
+            "locality-common": ("star-stanton",),
+            "locality-nyx": ("star-nyx",),
+            "locality-pyro": ("star-pyro",),
+        },
+        {"star-stanton": "Stanton_Key", "star-nyx": "Nyx_Key", "star-pyro": "Pyro_Key"},
+    )
+    (contractgen_dir / "variants.xml").write_text(
+        """
+        <Root>
+          <ContractGeneratorHandler_List debugName="Variant_Nyx">
+            <defaultAvailability>
+              <prerequisites>
+                <ContractPrerequisite_Locality localityAvailable="locality-common" />
+              </prerequisites>
+            </defaultAvailability>
+            <Contract debugName="NyxOffer">
+              <ContractStringParam param="Title" value="@ExampleMission_Title" />
+              <ContractStringParam param="Description" value="@ExampleMission_Desc" />
+              <additionalPrerequisites>
+                <ContractPrerequisite_Locality localityAvailable="locality-nyx" />
+              </additionalPrerequisites>
+            </Contract>
+          </ContractGeneratorHandler_List>
+          <ContractGeneratorHandler_List debugName="Variant_Pyro">
+            <defaultAvailability>
+              <prerequisites>
+                <ContractPrerequisite_Locality localityAvailable="locality-common" />
+              </prerequisites>
+            </defaultAvailability>
+            <Contract debugName="PyroOffer">
+              <ContractStringParam param="Title" value="@ExampleMission_Title" />
+              <ContractStringParam param="Description" value="@ExampleMission_Desc" />
+              <additionalPrerequisites>
+                <ContractPrerequisite_Locality localityAvailable="locality-pyro" />
+              </additionalPrerequisites>
+            </Contract>
+          </ContractGeneratorHandler_List>
+        </Root>
+        """,
+        encoding="utf-8",
+    )
+    loc = {
+        "Stanton_Key": "Stanton",
+        "Nyx_Key": "Nyx",
+        "Pyro_Key": "Pyro",
+        "ExampleMission_Desc": "Base mission text",
+    }
+    locations = {}
+
+    gen_module.scan_contract_generators(contractgen_dir, mission_locations=locations, loc=loc)
+    output = {"ExampleMission_Desc": loc["ExampleMission_Desc"]}
+    gen_module._append_mission_locations(output, loc, locations)
+
+    details = output["ExampleMission_Desc"]
+    assert "MISSION AVAILABILITY (VARIANT-SPECIFIC)" in details
+    assert "Variant_Nyx / NyxOffer:</EM4> Nyx, Stanton" in details
+    assert "Variant_Pyro / PyroOffer:</EM4> Pyro, Stanton" in details
+    assert "Static availability locations:</EM4> Nyx, Pyro, Stanton" not in details
+
+
+def test_contract_generator_combat_encounters_show_group_counts_and_tag_labels(gen_module, tmp_path):
+    records_dir = tmp_path / "records"
+    contractgen_dir = records_dir / "contracts" / "contractgenerator"
+    contractgen_dir.mkdir(parents=True)
+    _write_mission_tag_records(
+        records_dir,
+        {
+            "tag-target": "Target",
+            "tag-vanduul": "Vanduul",
+            "tag-easy": "Easy",
+            "tag-large": "LargeCombatShip",
+        },
+    )
+    (contractgen_dir / "intersec.xml").write_text(
+        """
+        <Root>
+          <ContractGeneratorHandler_List debugName="InterSec_Nyx">
+            <propertyOverrides>
+              <MissionProperty missionVariableName="MissionTargets_BP">
+                <value>
+                  <MissionPropertyValue_ShipSpawnDescriptions>
+                    <spawnDescriptions>
+                      <SpawnDescription_ShipGroup Name="Target">
+                        <ships><SpawnDescription_ShipOptions><options>
+                          <SpawnDescription_Ship concurrentAmount="1">
+                            <tags><tags>
+                              <Reference value="tag-target" />
+                              <Reference value="tag-vanduul" />
+                              <Reference value="tag-easy" />
+                            </tags></tags>
+                            <negativeTags><tags><Reference value="tag-large" /></tags></negativeTags>
+                          </SpawnDescription_Ship>
+                        </options></SpawnDescription_ShipOptions></ships>
+                      </SpawnDescription_ShipGroup>
+                      <SpawnDescription_ShipGroup Name="Reinforcement">
+                        <ships><SpawnDescription_ShipOptions><options>
+                          <SpawnDescription_Ship concurrentAmount="2"><tags><tags><Reference value="tag-vanduul" /></tags></tags></SpawnDescription_Ship>
+                          <SpawnDescription_Ship concurrentAmount="3"><tags><tags><Reference value="tag-vanduul" /></tags></tags></SpawnDescription_Ship>
+                        </options></SpawnDescription_ShipOptions></ships>
+                      </SpawnDescription_ShipGroup>
+                    </spawnDescriptions>
+                  </MissionPropertyValue_ShipSpawnDescriptions>
+                </value>
+              </MissionProperty>
+            </propertyOverrides>
+            <Contract debugName="VeryHard">
+              <ContractStringParam param="Title" value="@InterSec_Title" />
+              <ContractStringParam param="Description" value="@InterSec_Desc" />
+            </Contract>
+          </ContractGeneratorHandler_List>
+        </Root>
+        """,
+        encoding="utf-8",
+    )
+    loc = {"InterSec_Desc": "Base mission text"}
+    encounters = {}
+
+    gen_module.scan_contract_generators(contractgen_dir, mission_combat_encounters=encounters, loc=loc)
+    output = dict(loc)
+    gen_module._append_mission_detail_variants(output, loc, encounters, "COMBAT ENCOUNTERS")
+
+    details = output["InterSec_Desc"]
+    assert "Target (1 ship; filters: Easy, Vanduul; excludes: Large Combat Ship)" in details
+    assert "Reinforcement (2-3 ships; filters: Vanduul)" in details
+    assert "ship name" not in details.lower()
+    assert "tag-vanduul" not in details
+
+
+def test_contract_generator_destinations_are_possible_variant_pools(gen_module, tmp_path):
+    records_dir = tmp_path / "records"
+    contractgen_dir = records_dir / "contracts" / "contractgenerator"
+    contractgen_dir.mkdir(parents=True)
+    _write_mission_tag_records(
+        records_dir,
+        {
+            "tag-sublocation": "Sublocation",
+            "tag-headhunters": "HeadHunters",
+            "tag-delivery": "DeliveryItemPort",
+            "tag-lastlanding": "LastLanding",
+            "tag-pyro": "Pyro",
+        },
+    )
+    for variant, dropoff_tag in (("LastLandings", "tag-lastlanding"), ("Pyro", "tag-pyro")):
+        (contractgen_dir / f"{variant}.xml").write_text(
+            f"""
+            <Root>
+              <ContractGeneratorHandler_List debugName="HH_{variant}">
+                <propertyOverrides>
+                  <MissionProperty missionVariableName="PickupLocation_BP1" extendedTextToken="Location">
+                    <value><MissionPropertyValue_Location><matchConditions>
+                      <DataSetMatchCondition_TagSearch><tagSearch><TagSearchTerm><positiveTags>
+                        <Reference value="tag-sublocation" />
+                      </positiveTags></TagSearchTerm></tagSearch></DataSetMatchCondition_TagSearch>
+                    </matchConditions></MissionPropertyValue_Location></value>
+                  </MissionProperty>
+                  <MissionProperty missionVariableName="DropoffLocation_BP1" extendedTextToken="Destination">
+                    <value><MissionPropertyValue_Location><matchConditions>
+                      <DataSetMatchCondition_TagSearch><tagSearch><TagSearchTerm><positiveTags>
+                        <Reference value="tag-headhunters" />
+                        <Reference value="tag-delivery" />
+                        <Reference value="{dropoff_tag}" />
+                      </positiveTags></TagSearchTerm></tagSearch></DataSetMatchCondition_TagSearch>
+                      <DataSetMatchCondition_ExcludeProperty />
+                    </matchConditions></MissionPropertyValue_Location></value>
+                  </MissionProperty>
+                </propertyOverrides>
+                <Contract debugName="{variant}">
+                  <ContractStringParam param="Title" value="@Courier_Title" />
+                  <ContractStringParam param="Description" value="@Courier_Desc" />
+                </Contract>
+              </ContractGeneratorHandler_List>
+            </Root>
+            """,
+            encoding="utf-8",
+        )
+    loc = {"Courier_Desc": "Base courier text"}
+    destinations = {}
+
+    gen_module.scan_contract_generators(contractgen_dir, mission_destinations=destinations, loc=loc)
+    output = dict(loc)
+    gen_module._append_mission_detail_variants(output, loc, destinations, "POSSIBLE DESTINATIONS")
+
+    details = output["Courier_Desc"]
+    assert "POSSIBLE DESTINATIONS (VARIANT-SPECIFIC)" in details
+    assert "Possible Pickup (order 1) pool: criteria: Sublocation" in details
+    assert (
+        "Possible Dropoff (order 1) pool: criteria: Delivery Item Port + Head Hunters + Last Landing; excluding the selected location"
+        in details
+    )
+    assert (
+        "Possible Dropoff (order 1) pool: criteria: Delivery Item Port + Head Hunters + Pyro; excluding the selected location"
+        in details
+    )
+    assert "tag-headhunters" not in details
+    assert "MISSION AVAILABILITY" not in details
+
+
 def test_mission_formatter_reputation_track_uses_placeholder_fallback(gen_module):
     root = _xml(
         """
@@ -821,6 +1196,100 @@ def test_spaceship_controller_loadout_fallback_preserves_primary(gen_module, tmp
     assert ("330" if primary else "220") in output["ship_desc"]
     if primary:
         assert "220" not in output["ship_desc"]
+
+
+def test_generated_mission_details_show_rank_and_named_chain_requirements(gen_module, tmp_path):
+    forge = tmp_path / "forge"
+    records = forge / "raw" / "libs" / "foundry" / "records"
+    contractgen_dir = records / "contracts" / "contractgenerator"
+    standings_dir = records / "reputation" / "standings"
+    contractgen_dir.mkdir(parents=True)
+    standings_dir.mkdir(parents=True)
+    for filename, standing_ref, display_key in (
+        ("minimum.xml", "standing-min", "rank_veteran"),
+        ("maximum.xml", "standing-max", "rank_guildmaster"),
+        ("other.xml", "standing-other", "rank_senior"),
+    ):
+        (standings_dir / filename).write_text(
+            f'<Standing __ref="{standing_ref}" displayName="@{display_key}" />',
+            encoding="utf-8",
+        )
+    (contractgen_dir / "missions.xml").write_text(
+        """
+        <Root>
+          <ContractGeneratorHandler_Career debugName="Target_Stanton">
+            <CareerContract debugName="Target_Stanton_First" minStanding="standing-min" maxStanding="standing-max">
+              <ContractStringParam param="Title" value="@target_title" />
+              <ContractStringParam param="Description" value="@target_desc" />
+              <ContractPrerequisite_CompletedContractTags>
+                <requiredCompletedContractTags><tags>
+                  <Reference>unique-tag</Reference><Reference>unique-tag</Reference>
+                  <Reference>ambiguous-tag</Reference><Reference>unresolved-tag</Reference>
+                </tags></requiredCompletedContractTags>
+              </ContractPrerequisite_CompletedContractTags>
+              <ContractPrerequisite_ExcludedContractTags>
+                <requiredExcludedContractTags><tags><Reference>excluded-tag</Reference></tags></requiredExcludedContractTags>
+              </ContractPrerequisite_ExcludedContractTags>
+            </CareerContract>
+            <CareerContract debugName="Target_Stanton_Second" minStanding="standing-other">
+              <ContractStringParam param="Title" value="@target_title" />
+              <ContractStringParam param="Description" value="@target_desc" />
+              <ContractPrerequisite_CompletedContractTags>
+                <requiredCompletedContractTags><tags><Reference>second-tag</Reference></tags></requiredCompletedContractTags>
+              </ContractPrerequisite_CompletedContractTags>
+            </CareerContract>
+          </ContractGeneratorHandler_Career>
+          <ContractGeneratorHandler_List debugName="PrerequisiteSources">
+            <Contract><ContractStringParam param="Title" value="@unique_title" />
+              <ContractResult_CompletionTag tag="unique-tag" /></Contract>
+            <Contract><ContractStringParam param="Title" value="@second_title" />
+              <ContractResult_CompletionTag tag="second-tag" /></Contract>
+            <Contract><ContractStringParam param="Title" value="@ambiguous_one" />
+              <ContractResult_CompletionTag tag="ambiguous-tag" /></Contract>
+            <Contract><ContractStringParam param="Title" value="@ambiguous_two" />
+              <ContractResult_CompletionTag tag="ambiguous-tag" /></Contract>
+            <Contract><ContractStringParam param="Title" value="@excluded_title" />
+              <ContractResult_CompletionTag tag="excluded-tag" /></Contract>
+          </ContractGeneratorHandler_List>
+        </Root>
+        """,
+        encoding="utf-8",
+    )
+    base_ini = tmp_path / "base.ini"
+    base_ini.write_text(
+        "\n".join(
+            (
+                "target_title=Target mission",
+                "target_desc=Target description",
+                "rank_veteran=Veteran Contractor",
+                "rank_guildmaster=Guildmaster",
+                "rank_senior=Senior Contractor",
+                "unique_title=Unique prerequisite mission",
+                "second_title=Second prerequisite mission",
+                "ambiguous_one=Ambiguous mission one",
+                "ambiguous_two=Ambiguous mission two",
+                "excluded_title=Excluded mission",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    gen_module.main(base_ini, forge, categories={"mission_rewards"}, max_workers=1)
+
+    output = gen_module.parse_ini(tmp_path / "mission_rewards_enhancements.ini")
+    details = output["target_desc"]
+    assert "Mission Type:</EM4> Chain" in details
+    assert "Rank Requirements (varies by variant)" in details
+    assert "Target_Stanton_First: Minimum Standing: Veteran Contractor, Maximum Standing: Guildmaster" in details
+    assert "Target_Stanton_Second: Minimum Standing: Senior Contractor" in details
+    assert "Completed Contract Prerequisites (varies by variant)" in details
+    assert "Target_Stanton_First: Unique prerequisite mission" in details
+    assert "Target_Stanton_Second: Second prerequisite mission" in details
+    assert details.count("Unique prerequisite mission") == 1
+    assert "Ambiguous mission" not in details
+    assert "Excluded mission" not in details
+    assert "ambiguous-tag" not in details
+    assert "unresolved-tag" not in details
 
 
 @pytest.mark.parametrize(

@@ -634,6 +634,27 @@ def _mission_loc_key(root: ET.Element) -> str | None:
 
 
 _MISSION_COOLDOWN_LABELS = ("Personal cooldown after success", "Abandoned cooldown")
+_MISSION_COOLDOWN_OVERRIDE_PARAMS = (
+    (
+        "boolParamOverrides",
+        "ContractBoolParam",
+        {
+            "HasPersonalCooldown": "hasPersonalCooldown",
+            "CanReacceptAfterAbandoning": "canReacceptAfterAbandoning",
+            "CanReacceptAfterFailing": "canReacceptAfterFailing",
+        },
+    ),
+    (
+        "intParamOverrides",
+        "ContractIntParam",
+        {
+            "PersonalCooldownTime": "personalCooldownTime",
+            "PersonalCooldownTimeVariation": "personalCooldownTimeVariation",
+            "AbandonedCooldownTime": "abandonedCooldownTime",
+            "AbandonedCooldownTimeVariation": "abandonedCooldownTimeVariation",
+        },
+    ),
+)
 
 
 def _record_mission_cooldowns(
@@ -645,6 +666,38 @@ def _record_mission_cooldowns(
     record_details = _enh_formatters._mission_cooldown_details(availability) if availability is not None else {}
     for label in _MISSION_COOLDOWN_LABELS:
         details[label].add(record_details.get(label))
+
+
+def _contract_mission_cooldown_variants(
+    contract: ET.Element,
+    availability: ET.Element | None,
+) -> list[ET.Element]:
+    variants = []
+    default_attributes = dict(availability.attrib) if availability is not None else {}
+
+    def collect(element: ET.Element, inherited_attributes: dict[str, str]) -> None:
+        attributes = inherited_attributes.copy()
+        override_roots = [element]
+        param_overrides = element.find("paramOverrides")
+        if param_overrides is not None:
+            override_roots.append(param_overrides)
+        for override_root in override_roots:
+            for container, param_tag, attribute_names in _MISSION_COOLDOWN_OVERRIDE_PARAMS:
+                for override in override_root.findall(f"./{container}/{param_tag}"):
+                    attribute = attribute_names.get(override.get("param", ""))
+                    value = override.get("value")
+                    if attribute is not None and value is not None:
+                        attributes[attribute] = value
+
+        subcontracts = element.findall("./subContracts/SubContract")
+        if subcontracts:
+            for subcontract in subcontracts:
+                collect(subcontract, attributes)
+        else:
+            variants.append(ET.Element("defaultAvailability", attributes))
+
+    collect(contract, default_attributes)
+    return variants
 
 
 def _append_mission_cooldowns(
@@ -685,6 +738,411 @@ def _append_mission_cooldowns(
         if cooldown_lines:
             section = "<EM3>MISSION COOLDOWNS</EM3>\\n" + "\\n".join(cooldown_lines)
             out[desc_key] = f"{base_value}\\n\\n{section}"
+
+
+def _build_mission_locality_lookup(records_dir: Path, loc: dict[str, str]) -> dict[str, tuple[str, ...]]:
+    if not loc:
+        return {}
+
+    location_names: dict[str, str] = {}
+    starmap_dir = records_dir / "starmap"
+    if starmap_dir.exists():
+        for xml_file in sorted(starmap_dir.rglob("*.xml")):
+            try:
+                root = ET.parse(xml_file).getroot()
+            except ET.ParseError:
+                continue
+            location_ref = root.get("__ref", "")
+            name_ref = root.get("name", "")
+            name_key = name_ref.lstrip("@")
+            if not location_ref or _is_sentinel_loc_ref(name_ref) or name_key.lower().startswith("generic_"):
+                continue
+            name = loc.get(name_key, "").strip()
+            if name and not _is_placeholder_text(name):
+                location_names[location_ref] = name
+
+    locality_lookup: dict[str, tuple[str, ...]] = {}
+    localities_dir = records_dir / "missiondata" / "pu_missionlocality"
+    if localities_dir.exists():
+        for xml_file in sorted(localities_dir.rglob("*.xml")):
+            try:
+                root = ET.parse(xml_file).getroot()
+            except ET.ParseError:
+                continue
+            locality_ref = root.get("__ref", "")
+            if not locality_ref:
+                continue
+            names = {
+                location_names[reference.get("value", "")]
+                for reference in root.findall(".//availableLocations/Reference")
+                if reference.get("value", "") in location_names
+            }
+            if names:
+                locality_lookup[locality_ref] = tuple(sorted(names))
+
+    return locality_lookup
+
+
+def _mission_locality_refs(element: ET.Element | None) -> list[str]:
+    if element is None:
+        return []
+
+    references: list[str] = []
+
+    def visit(node: ET.Element) -> None:
+        for child in node:
+            if child.tag in {"subContracts", "SubContract"}:
+                continue
+            if child.tag == "ContractPrerequisite_Locality":
+                reference = child.get("localityAvailable", "")
+                if reference:
+                    references.append(reference)
+            else:
+                visit(child)
+
+    if element.tag == "ContractPrerequisite_Locality":
+        reference = element.get("localityAvailable", "")
+        return [reference] if reference else []
+    visit(element)
+    return references
+
+
+def _contract_mission_locality_variants(
+    contract: ET.Element,
+    availability: ET.Element | None,
+    handler_name: str,
+    locality_lookup: dict[str, tuple[str, ...]],
+) -> list[tuple[str, tuple[str, ...]]]:
+    variants: list[tuple[str, tuple[str, ...]]] = []
+    default_references = _mission_locality_refs(availability)
+
+    def collect(element: ET.Element, inherited_references: list[str], labels: tuple[str, ...]) -> None:
+        references = inherited_references + _mission_locality_refs(element)
+        subcontracts = element.findall("./subContracts/SubContract")
+        if subcontracts:
+            for subcontract in subcontracts:
+                subcontract_name = subcontract.get("debugName", "")
+                next_labels = labels + ((subcontract_name,) if subcontract_name else ())
+                collect(subcontract, references, next_labels)
+            return
+
+        names = tuple(sorted({name for reference in references for name in locality_lookup.get(reference, ())}))
+        label = " / ".join(dict.fromkeys(labels)) or "Contract variant"
+        variants.append((label, names))
+
+    contract_name = contract.get("debugName", "")
+    labels = tuple(name for name in (handler_name, contract_name) if name)
+    collect(contract, default_references, labels)
+    return variants
+
+
+def _append_mission_locations(
+    out: dict[str, str],
+    loc: dict[str, str],
+    locations_by_key: dict[str, list[tuple[str, tuple[str, ...]]]],
+) -> None:
+    for desc_key, variants in locations_by_key.items():
+        base_value = out.get(desc_key, loc.get(desc_key))
+        if base_value is None:
+            continue
+
+        grouped: dict[tuple[str, ...], list[str]] = {}
+        for label, names in variants:
+            grouped.setdefault(names, []).append(label)
+        if not any(names for names in grouped):
+            continue
+
+        location_sets = [names for names in grouped if names]
+        variant_specific = len(grouped) > 1
+        if not variant_specific:
+            location_line = ", ".join(location_sets[0])
+            section = f"<EM3>MISSION AVAILABILITY</EM3>\\n<EM4>Static availability locations:</EM4> {location_line}"
+        else:
+            lines = []
+            for names, labels in sorted(grouped.items(), key=lambda item: (item[0], item[1])):
+                variant_label = ", ".join(sorted(set(labels)))
+                location_text = ", ".join(names) if names else "No specific static locality resolved"
+                lines.append(f"<EM4>{variant_label}:</EM4> {location_text}")
+            section = "<EM3>MISSION AVAILABILITY (VARIANT-SPECIFIC)</EM3>\\n" + "\\n".join(lines)
+
+        out[desc_key] = f"{base_value}\\n\\n{section}"
+
+
+def _build_mission_tag_lookup(records_dir: Path) -> dict[str, str]:
+    tag_names: dict[str, str] = {}
+    tag_dir = records_dir / "tagdatabase"
+    if not tag_dir.exists():
+        return tag_names
+
+    for xml_file in sorted(tag_dir.rglob("*.xml")):
+        try:
+            root = ET.parse(xml_file).getroot()
+        except ET.ParseError:
+            continue
+        tag_ref = root.get("__ref", "")
+        tag_name = root.get("tagName", "").strip()
+        if tag_ref and tag_name:
+            tag_names[tag_ref] = tag_name
+    return tag_names
+
+
+def _build_mission_location_name_lookup(records_dir: Path, loc: dict[str, str]) -> dict[str, str]:
+    location_names: dict[str, str] = {}
+    starmap_dir = records_dir / "starmap"
+    if not starmap_dir.exists():
+        return location_names
+
+    for xml_file in sorted(starmap_dir.rglob("*.xml")):
+        try:
+            root = ET.parse(xml_file).getroot()
+        except ET.ParseError:
+            continue
+        location_ref = root.get("__ref", "")
+        name_ref = root.get("name", "")
+        name_key = name_ref.lstrip("@")
+        if not location_ref or _is_sentinel_loc_ref(name_ref) or name_key.lower().startswith("generic_"):
+            continue
+        name = loc.get(name_key, "").strip()
+        if name and not _is_placeholder_text(name):
+            location_names[location_ref] = name
+    return location_names
+
+
+def _mission_property_branches(
+    handler: ET.Element,
+    contract: ET.Element,
+) -> list[tuple[str, tuple[ET.Element, ...]]]:
+    def direct_properties(element: ET.Element) -> list[ET.Element]:
+        properties: list[ET.Element] = []
+
+        def visit(node: ET.Element) -> None:
+            for child in node:
+                if child.tag in {"Contract", "CareerContract", "SubContract"}:
+                    continue
+                if child.tag == "MissionProperty":
+                    properties.append(child)
+                visit(child)
+
+        visit(element)
+        return properties
+
+    shared_properties = {prop.get("missionVariableName", ""): prop for prop in direct_properties(handler)}
+    branches: list[tuple[str, tuple[ET.Element, ...]]] = []
+    labels = [handler.get("debugName", ""), contract.get("debugName", "")]
+
+    def collect(element: ET.Element, inherited: dict[str, ET.Element], variant_labels: tuple[str, ...]) -> None:
+        properties = inherited.copy()
+        properties.update({prop.get("missionVariableName", ""): prop for prop in direct_properties(element)})
+        subcontracts = element.findall("./subContracts/SubContract")
+        if subcontracts:
+            for subcontract in subcontracts:
+                subcontract_name = subcontract.get("debugName", "")
+                next_labels = variant_labels + ((subcontract_name,) if subcontract_name else ())
+                collect(subcontract, properties, next_labels)
+            return
+        label = " / ".join(dict.fromkeys(name for name in variant_labels if name)) or "Contract variant"
+        branches.append((label, tuple(properties.values())))
+
+    collect(contract, shared_properties, tuple(labels))
+    return branches
+
+
+def _humanize_mission_tag(tag_name: str) -> str:
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", tag_name.replace("_", " "))
+    return re.sub(r"\s+", " ", spaced).strip()
+
+
+def _mission_spawn_group_lines(properties: tuple[ET.Element, ...], tag_names: dict[str, str]) -> tuple[str, ...]:
+    lines: list[str] = []
+    for prop in properties:
+        if prop.get("missionVariableName") != "MissionTargets_BP":
+            continue
+        for group in prop.findall(".//SpawnDescription_ShipGroup"):
+            group_name = group.get("Name", "").strip()
+            if not group_name:
+                continue
+
+            ship_counts = []
+            candidate_filters: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+            for ship in group.findall(".//SpawnDescription_Ship"):
+                try:
+                    count = int(ship.get("concurrentAmount", "0"))
+                except ValueError:
+                    count = 0
+                if count > 0:
+                    ship_counts.append(count)
+                positive_tags: set[str] = set()
+                positive_tag_container = ship.find("./tags")
+                if positive_tag_container is not None:
+                    for reference in positive_tag_container.iter("Reference"):
+                        tag_name = tag_names.get(reference.get("value", ""))
+                        if tag_name:
+                            positive_tags.add(_humanize_mission_tag(tag_name))
+                negative_tags: set[str] = set()
+                for reference in ship.findall(".//negativeTags//Reference"):
+                    tag_name = tag_names.get(reference.get("value", ""))
+                    if tag_name:
+                        negative_tags.add(_humanize_mission_tag(tag_name))
+                if positive_tags or negative_tags:
+                    candidate_filters.add((tuple(sorted(positive_tags)), tuple(sorted(negative_tags))))
+
+            explicit_ranges: dict[str, int] = {}
+            for attribute, value in group.attrib.items():
+                key = attribute.lower()
+                if not key.startswith(("min", "max")) or not any(
+                    token in key for token in ("ship", "spawn", "count", "amount", "concurrent")
+                ):
+                    continue
+                try:
+                    explicit_ranges[key[:3]] = int(value)
+                except ValueError:
+                    continue
+
+            minimum = explicit_ranges.get("min", min(ship_counts) if ship_counts else None)
+            maximum = explicit_ranges.get("max", max(ship_counts) if ship_counts else None)
+            if minimum is None and maximum is None:
+                continue
+            if minimum is None:
+                minimum = maximum
+            if maximum is None:
+                maximum = minimum
+            if minimum == maximum == 1:
+                count_text = "1 ship"
+            elif minimum == maximum:
+                count_text = f"{minimum} ships"
+            else:
+                count_text = f"{minimum}-{maximum} ships"
+
+            details = [count_text]
+            candidate_filters = {
+                (tuple(tag for tag in positive if tag != _humanize_mission_tag(group_name)), negative)
+                for positive, negative in candidate_filters
+            }
+            candidate_filters = {
+                (positive, negative) for positive, negative in candidate_filters if positive or negative
+            }
+            if len(candidate_filters) == 1:
+                positive, negative = next(iter(candidate_filters))
+                if positive:
+                    details.append(f"filters: {', '.join(positive)}")
+                if negative:
+                    details.append(f"excludes: {', '.join(negative)}")
+            elif candidate_filters:
+                candidates = []
+                for positive, negative in sorted(candidate_filters):
+                    candidate = " + ".join(positive) or "unresolved positive tags"
+                    if negative:
+                        candidate += f" (excludes: {', '.join(negative)})"
+                    candidates.append(candidate)
+                details.append(f"candidate filters: {' / '.join(candidates)}")
+            line = f"{group_name} ({'; '.join(details)})"
+            if line not in lines:
+                lines.append(line)
+    return tuple(lines)
+
+
+def _mission_destination_label(prop: ET.Element) -> str:
+    variable = prop.get("missionVariableName", "")
+    order = re.search(r"BP(\d+)", variable, re.IGNORECASE)
+    label = re.sub(r"_?BP\d+", "", variable, flags=re.IGNORECASE)
+    label = re.sub(r"(Location|Destination)$", "", label, flags=re.IGNORECASE)
+    label = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", label.replace("_", " ")).strip()
+    if not label:
+        label = prop.get("extendedTextToken", "Location").strip()
+    if order:
+        label = f"{label} (order {order.group(1)})"
+    return label
+
+
+def _mission_destination_lines(
+    properties: tuple[ET.Element, ...],
+    tag_names: dict[str, str],
+    location_names: dict[str, str],
+) -> tuple[str, ...]:
+    lines: list[str] = []
+    for prop in properties:
+        extended_token = prop.get("extendedTextToken", "")
+        if extended_token not in {"Location", "Destination"}:
+            continue
+        for value in prop.findall(".//MissionPropertyValue_Location"):
+            tag_search_references = {
+                reference.get("value", "")
+                for reference in value.findall(".//DataSetMatchCondition_TagSearch//Reference")
+            }
+            named_locations = {
+                location_names[reference.get("value", "")]
+                for reference in value.findall(".//Reference")
+                if reference.get("value", "") not in tag_search_references
+                and reference.get("value", "") in location_names
+            }
+            criteria: list[str] = []
+            for tag_search in value.findall(".//DataSetMatchCondition_TagSearch"):
+                terms = []
+                for term in tag_search.findall("./tagSearch/TagSearchTerm"):
+                    positive = sorted(
+                        {
+                            _humanize_mission_tag(tag_names[reference.get("value", "")])
+                            for reference in term.findall("./positiveTags//Reference")
+                            if reference.get("value", "") in tag_names
+                        }
+                    )
+                    negative = sorted(
+                        {
+                            _humanize_mission_tag(tag_names[reference.get("value", "")])
+                            for reference in term.findall("./negativeTags//Reference")
+                            if reference.get("value", "") in tag_names
+                        }
+                    )
+                    term_text = " + ".join(positive)
+                    if negative:
+                        term_text += ("; " if term_text else "") + f"excluding {', '.join(negative)}"
+                    if term_text:
+                        terms.append(term_text)
+                if terms:
+                    criteria.append(" or ".join(terms))
+
+            details = []
+            if named_locations:
+                details.append(", ".join(sorted(named_locations)))
+            if criteria:
+                details.append("criteria: " + "; ".join(criteria))
+            if value.find(".//DataSetMatchCondition_ExcludeProperty") is not None:
+                details.append("excluding the selected location")
+            if not details:
+                continue
+            pool_label = _mission_destination_label(prop)
+            line = f"Possible {pool_label} pool: {'; '.join(details)}"
+            if line not in lines:
+                lines.append(line)
+    return tuple(lines)
+
+
+def _append_mission_detail_variants(
+    out: dict[str, str],
+    loc: dict[str, str],
+    details_by_key: dict[str, list[tuple[str, tuple[str, ...]]]],
+    section_heading: str,
+) -> None:
+    for desc_key, variants in details_by_key.items():
+        base_value = out.get(desc_key, loc.get(desc_key))
+        if base_value is None:
+            continue
+        grouped: dict[tuple[str, ...], list[str]] = {}
+        for label, details in variants:
+            if details:
+                grouped.setdefault(details, []).append(label)
+        if not grouped:
+            continue
+        if len(grouped) == 1:
+            detail_lines = next(iter(grouped))
+            section = f"<EM3>{section_heading}</EM3>\\n" + "\\n".join(f"<EM4>{line}</EM4>" for line in detail_lines)
+        else:
+            lines = []
+            for details, labels in sorted(grouped.items()):
+                variant_label = ", ".join(sorted(set(labels)))
+                lines.append(f"<EM4>{variant_label}:</EM4> {'; '.join(details)}")
+            section = f"<EM3>{section_heading} (VARIANT-SPECIFIC)</EM3>\\n" + "\\n".join(lines)
+        out[desc_key] = f"{base_value}\\n\\n{section}"
 
 
 _FPS_TOKENS = (
@@ -1405,6 +1863,54 @@ def _variant_label_short(debug_name: str) -> str:
     return debug_name.rsplit("_", 1)[-1]
 
 
+def _build_mission_requirement_lookups(
+    contractgen_dir: Path,
+    records_dir: Path,
+    loc: dict[str, str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    if not loc:
+        return {}, {}
+
+    completion_titles: dict[str, set[str]] = {}
+    for xml_file in contractgen_dir.rglob("*.xml"):
+        try:
+            root = ET.parse(xml_file).getroot()
+        except ET.ParseError:
+            continue
+        for contract in root.iter():
+            if contract.tag not in {"CareerContract", "Contract"}:
+                continue
+            title_param = contract.find(".//ContractStringParam[@param='Title']")
+            title_key = title_param.get("value", "").lstrip("@") if title_param is not None else ""
+            if not title_key:
+                continue
+            for result in contract.findall(".//ContractResult_CompletionTag"):
+                tag = result.get("tag", "")
+                if tag:
+                    completion_titles.setdefault(tag, set()).add(title_key)
+
+    completion_names = {
+        tag: loc[next(iter(title_keys))]
+        for tag, title_keys in completion_titles.items()
+        if len(title_keys) == 1 and loc.get(next(iter(title_keys)))
+    }
+
+    standing_names: dict[str, str] = {}
+    standings_dir = records_dir / "reputation" / "standings"
+    if standings_dir.exists():
+        for xml_file in standings_dir.rglob("*.xml"):
+            try:
+                root = ET.parse(xml_file).getroot()
+            except ET.ParseError:
+                continue
+            standing_ref = root.get("__ref", "")
+            display_key = root.get("displayName", "").lstrip("@")
+            if standing_ref and display_key and loc.get(display_key):
+                standing_names[standing_ref] = loc[display_key]
+
+    return standing_names, completion_names
+
+
 def scan_contract_generators(
     contractgen_dir: Path,
     reputation_lookup: dict[str, int] | None = None,
@@ -1415,6 +1921,12 @@ def scan_contract_generators(
     temporary_blueprints: dict | None = None,
     vehicle_rentals: dict | None = None,
     mission_cooldowns: dict[str, dict[str, set[str | None]]] | None = None,
+    mission_locations: dict[str, list[tuple[str, tuple[str, ...]]]] | None = None,
+    mission_combat_encounters: dict[str, list[tuple[str, tuple[str, ...]]]] | None = None,
+    mission_destinations: dict[str, list[tuple[str, tuple[str, ...]]]] | None = None,
+    loc: dict[str, str] | None = None,
+    mission_requirements: dict[str, list[tuple[str, str, str | None, str | None, bool, bool, tuple[str, ...]]]]
+    | None = None,
 ):
     """Scan contract generator XMLs for mission variants with different systems.
 
@@ -1439,6 +1951,22 @@ def scan_contract_generators(
     blueprint_pools = blueprint_pools or {}
     entity_names = entity_names or {}
     pool_names = pool_names or {}
+    loc = loc or {}
+    records_dir = contractgen_dir.parent.parent
+    locality_lookup = _build_mission_locality_lookup(records_dir, loc) if mission_locations is not None else {}
+    tag_names = (
+        _build_mission_tag_lookup(records_dir)
+        if mission_combat_encounters is not None or mission_destinations is not None
+        else {}
+    )
+    location_name_lookup = (
+        _build_mission_location_name_lookup(records_dir, loc) if mission_destinations is not None else {}
+    )
+    standing_names, completion_names = _build_mission_requirement_lookups(
+        contractgen_dir,
+        records_dir,
+        loc,
+    )
     # Variant tuple: (system_name, success_xp, failure_xp, desc_key, flags, num_enemies, num_not_enemies, difficulty, has_bp, bp_chance, bp_variant)
     missions: dict[str, list[tuple[str, int, int, str, list[str], int, int, str, bool, float, str]]] = {}
     # Per-system, per-pool-label item lists. The extra label dimension keeps
@@ -1584,7 +2112,35 @@ def scan_contract_generators(
                                 continue
 
                             if mission_cooldowns is not None and desc_key:
-                                _record_mission_cooldowns(mission_cooldowns, desc_key, da)
+                                for availability in _contract_mission_cooldown_variants(contract, da):
+                                    _record_mission_cooldowns(mission_cooldowns, desc_key, availability)
+                            if mission_locations is not None and desc_key:
+                                mission_locations.setdefault(desc_key, []).extend(
+                                    _contract_mission_locality_variants(
+                                        contract,
+                                        da,
+                                        debug_name,
+                                        locality_lookup,
+                                    )
+                                )
+                            if desc_key and (mission_combat_encounters is not None or mission_destinations is not None):
+                                for branch_label, properties in _mission_property_branches(handler, contract):
+                                    if mission_combat_encounters is not None:
+                                        encounter_lines = _mission_spawn_group_lines(properties, tag_names)
+                                        if encounter_lines:
+                                            mission_combat_encounters.setdefault(desc_key, []).append(
+                                                (branch_label, encounter_lines)
+                                            )
+                                    if mission_destinations is not None:
+                                        destination_lines = _mission_destination_lines(
+                                            properties,
+                                            tag_names,
+                                            location_name_lookup,
+                                        )
+                                        if destination_lines:
+                                            mission_destinations.setdefault(desc_key, []).append(
+                                                (branch_label, destination_lines)
+                                            )
 
                             # Extract blueprint pool UUID and drop chance if present.
                             # Record the pool under the variant's system_name
@@ -1734,7 +2290,8 @@ def scan_contract_generators(
 
                             # Extract per-contract flags (starter = no minStanding requirement)
                             contract_flags = list(handler_flags)  # inherit handler flags
-                            contract.get("minStanding", "")
+                            min_standing = contract.get("minStanding", "")
+                            max_standing = contract.get("maxStanding", "")
                             # A contract with no standing requirement at handler intro level is a starter
                             # (detected by debugName containing "Intro" or being first in a career chain)
                             contract_debug = contract.get("debugName", "")
@@ -1768,12 +2325,35 @@ def scan_contract_generators(
                                     contract_bp_variant,
                                 )
                             )
+                            if mission_requirements is not None:
+                                prerequisites = []
+                                for ref in contract.findall(
+                                    ".//ContractPrerequisite_CompletedContractTags/"
+                                    "requiredCompletedContractTags/tags/Reference"
+                                ):
+                                    tag = (ref.text or ref.get("value") or ref.get("ref") or "").strip()
+                                    name = completion_names.get(tag)
+                                    if name and name not in prerequisites:
+                                        prerequisites.append(name)
+                                mission_requirements.setdefault(title_key, []).append(
+                                    (
+                                        system_name,
+                                        contract_debug,
+                                        standing_names.get(min_standing),
+                                        standing_names.get(max_standing),
+                                        bool(min_standing),
+                                        bool(max_standing),
+                                        tuple(prerequisites),
+                                    )
+                                )
                         except Exception:
                             pass
 
         # Sort variants by system name for consistent output (Stanton first, then others alphabetically)
         for title_key in missions:
             missions[title_key].sort(key=lambda v: (v[0] != "Stanton", v[0]))
+            if mission_requirements is not None and title_key in mission_requirements:
+                mission_requirements[title_key].sort(key=lambda v: (v[0] != "Stanton", v[0]))
 
     except Exception as e:
         logger.warning(f"Error scanning contract generators: {e}")
@@ -3236,6 +3816,10 @@ def main(
         temporary_blueprints: dict = {}
         vehicle_rentals: dict = {}
         mission_cooldowns: dict[str, dict[str, set[str | None]]] = {}
+        mission_locations: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+        mission_combat_encounters: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+        mission_destinations: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+        mission_requirements: dict[str, list[tuple[str, str, str | None, str | None, bool, bool, tuple[str, ...]]]] = {}
         contractgen_missions, mission_blueprints, mission_bp_chance, mission_items = scan_contract_generators(
             contractgen_dir,
             reputation_lookup,
@@ -3245,6 +3829,11 @@ def main(
             temporary_blueprints=temporary_blueprints,
             vehicle_rentals=vehicle_rentals,
             mission_cooldowns=mission_cooldowns,
+            mission_locations=mission_locations,
+            mission_combat_encounters=mission_combat_encounters,
+            mission_destinations=mission_destinations,
+            loc=loc,
+            mission_requirements=mission_requirements,
         )
         logger.info(
             f"Processed {len(contractgen_missions)} contract generator mission variants, {len(mission_blueprints)} with blueprints, {len(mission_items)} with items"
@@ -3346,6 +3935,11 @@ def main(
 
             for desc_key in unique_desc_keys:
                 desc_variants = [v for v in variants if v[3] == desc_key]
+                desc_requirements = [
+                    requirement
+                    for variant, requirement in zip(variants, mission_requirements.get(title_key, []), strict=True)
+                    if variant[3] == desc_key
+                ]
                 base_desc = loc[desc_key]
 
                 all_flags: list[str] = []
@@ -3379,6 +3973,43 @@ def main(
 
                 details_lines = []
                 details_lines.append(f"<EM4>Mission Type:</EM4> {', '.join(all_flags) if all_flags else 'Standard'}")
+
+                rank_specs = {(req[4], req[2], req[5], req[3]) for req in desc_requirements}
+                if len(rank_specs) == 1 and any(next(iter(rank_specs))):
+                    has_minimum, minimum, has_maximum, maximum = next(iter(rank_specs))
+                    if has_minimum:
+                        details_lines.append(f"<EM4>Minimum Standing:</EM4> {minimum or 'Unknown'}")
+                    if has_maximum:
+                        details_lines.append(f"<EM4>Maximum Standing:</EM4> {maximum or 'Unknown'}")
+                elif any(req[4] or req[5] for req in desc_requirements):
+                    rank_by_variant = []
+                    for requirement in desc_requirements:
+                        parts = []
+                        if requirement[4]:
+                            parts.append(f"Minimum Standing: {requirement[2] or 'Unknown'}")
+                        if requirement[5]:
+                            parts.append(f"Maximum Standing: {requirement[3] or 'Unknown'}")
+                        label = requirement[1] or requirement[0] or "Variant"
+                        rank_by_variant.append(f"{label}: {', '.join(parts) or 'No rank requirement'}")
+                    details_lines.append(
+                        "<EM4>Rank Requirements (varies by variant):</EM4> " + "; ".join(dict.fromkeys(rank_by_variant))
+                    )
+
+                prerequisite_specs = {frozenset(req[6]) for req in desc_requirements}
+                if len(prerequisite_specs) == 1 and prerequisite_specs and next(iter(prerequisite_specs)):
+                    names = sorted(next(iter(prerequisite_specs)))
+                    details_lines.append(f"<EM4>Completed Contract Prerequisites:</EM4> {', '.join(names)}")
+                elif any(req[6] for req in desc_requirements):
+                    prerequisites_by_variant = []
+                    for requirement in desc_requirements:
+                        label = requirement[1] or requirement[0] or "Variant"
+                        prerequisite_text = ", ".join(sorted(requirement[6])) or "No named prerequisite"
+                        prerequisites_by_variant.append(f"{label}: {prerequisite_text}")
+                    details_lines.append(
+                        "<EM4>Completed Contract Prerequisites (varies by variant):</EM4> "
+                        + "; ".join(dict.fromkeys(prerequisites_by_variant))
+                    )
+
                 if all_difficulties:
                     details_lines.append(f"<EM4>Difficulty (1-7):</EM4> {all_difficulties[0]}")
                 if max_enemies > 0:
@@ -3634,6 +4265,9 @@ def main(
             if keys:
                 logger.info(f"  Skipped ({reason}): {len(keys)} — e.g. {', '.join(keys[:5])}")
         _append_mission_cooldowns(out, pu_missions_dir, loc or {}, mission_cooldowns)
+        _append_mission_locations(out, loc or {}, mission_locations)
+        _append_mission_detail_variants(out, loc or {}, mission_combat_encounters, "COMBAT ENCOUNTERS")
+        _append_mission_detail_variants(out, loc or {}, mission_destinations, "POSSIBLE DESTINATIONS")
         _flush()
         return out
 
