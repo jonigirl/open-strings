@@ -434,7 +434,7 @@ class LocPackExportWorker(QThread):
             if self._include_personal_edits:
                 self.progress.emit("Packaging applied global.ini…")
                 source_path = AppSettings.get_global_ini_path()
-                source_size = write_locpack_zip(source_path, self._output_zip_path)
+                source_size = write_locpack_zip(source_path, self._output_zip_path, channel=self._active_channel)
             else:
                 from src.utils.string_loader import load_sources_from_settings
 
@@ -465,7 +465,9 @@ class LocPackExportWorker(QThread):
                     raise FileNotFoundError("Base localization file not found. Extract localization before exporting.")
 
                 self.progress.emit("Merging base localization and enabled enhancements…")
-                source_size = write_shared_locpack_zip(base_file, sources, hierarchy, self._output_zip_path)
+                source_size = write_shared_locpack_zip(
+                    base_file, sources, hierarchy, self._output_zip_path, channel=self._active_channel
+                )
 
             zip_size = self._output_zip_path.stat().st_size
             self.completed.emit(str(self._output_zip_path), source_size, zip_size)

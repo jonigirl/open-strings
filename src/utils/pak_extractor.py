@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from src.utils.app_constants import (
     DATAFORGE_EXPORT_IDLE_TIMEOUT_SECONDS,
     DATAFORGE_EXPORT_TOTAL_TIMEOUT_SECONDS,
+    GLOBAL_INI_RELATIVE_PATH,
     SUBPROCESS_CAPTURE_TAIL_CHARS,
     SUBPROCESS_CLEANUP_TIMEOUT_SECONDS,
     SUBPROCESS_DIAGNOSTIC_TAIL_CHARS,
@@ -41,10 +42,6 @@ logger = logging.getLogger(__name__)
 # from the main thread when the app closes mid-extraction.
 _active_procs: dict[int, subprocess.Popen] = {}
 _active_procs_lock = threading.Lock()
-
-
-# Path of global.ini inside the p4k archive (unp4k preserves directory structure)
-_GLOBAL_INI_RELATIVE = Path("data/Localization/english/global.ini")
 
 
 # dataforge_contract.py owns the retained subtrees the enhancement generator
@@ -762,7 +759,7 @@ def extract_global_ini(
             logger.error(f"unp4k stderr: {result.stderr}")
             raise RuntimeError(f"unp4k.exe exited with code {result.returncode}.\n\n{result.stderr or result.stdout}")
 
-        extracted = Path(tmp_dir) / _GLOBAL_INI_RELATIVE
+        extracted = Path(tmp_dir) / GLOBAL_INI_RELATIVE_PATH
         if not extracted.exists():
             raise FileNotFoundError(
                 f"unp4k ran successfully but global.ini was not found at the expected path:\n"

@@ -7,6 +7,8 @@ import directly from this module instead of pulling in the full AppSettings
 class.
 """
 
+from pathlib import Path
+
 # ── Star Citizen channel names ────────────────────────────────────────────────
 
 CHANNEL_LIVE = "LIVE"
@@ -23,6 +25,7 @@ AVAILABLE_CHANNELS: tuple[str, ...] = (
     CHANNEL_TECH_PREVIEW,
 )
 DEFAULT_CHANNEL = CHANNEL_LIVE
+GLOBAL_INI_RELATIVE_PATH = Path("data", "Localization", "english", "global.ini")
 
 DATAFORGE_EXPORT_TOTAL_TIMEOUT_SECONDS = 7200
 DATAFORGE_EXPORT_IDLE_TIMEOUT_SECONDS = 1800

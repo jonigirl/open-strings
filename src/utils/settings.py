@@ -8,6 +8,8 @@ import sys
 import threading
 from pathlib import Path
 
+from src.utils.app_constants import GLOBAL_INI_RELATIVE_PATH
+
 logger = logging.getLogger(__name__)
 
 # Tag prepended to base64-encoded bytes values so we can distinguish them
@@ -1041,12 +1043,12 @@ class AppSettings:
         """
         channel_path = AppSettings.get_channel_install_path()
         if channel_path:
-            return Path(channel_path) / "data" / "Localization" / "english" / "global.ini"
+            return Path(channel_path) / GLOBAL_INI_RELATIVE_PATH
 
         game_path = Path(AppSettings.get_game_install_path())
         if game_path.name.upper() in {c.upper() for c in AppSettings.AVAILABLE_CHANNELS}:
-            return game_path / "data" / "Localization" / "english" / "global.ini"
-        return game_path / AppSettings.get_active_channel() / "data" / "Localization" / "english" / "global.ini"
+            return game_path / GLOBAL_INI_RELATIVE_PATH
+        return game_path / AppSettings.get_active_channel() / GLOBAL_INI_RELATIVE_PATH
 
     @staticmethod
     def ensure_user_ini_file() -> None:

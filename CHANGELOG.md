@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   combat encounter groups, and possible destination criteria when available in
   game data; variant differences are preserved across intro and nested contract
   descriptions as well.
+- Applied and Shared loc-pack ZIPs include the channel's localization folder
+  structure and a `README.txt` with installation and removal instructions.
 
 ### Changed
 

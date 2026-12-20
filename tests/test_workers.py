@@ -906,8 +906,10 @@ def test_locpack_worker_applied_mode_packages_existing_global_ini(monkeypatch, t
     worker.run()
 
     with zipfile.ZipFile(output) as archive:
-        assert archive.namelist() == ["global.ini"]
-        assert archive.read("global.ini") == b"key=Applied\n"
+        member = "LIVE/data/Localization/english/global.ini"
+        assert archive.namelist() == ["README.txt", member]
+        assert rb"StarCitizen\LIVE\data\Localization\english\global.ini" in archive.read("README.txt")
+        assert archive.read(member) == b"key=Applied\n"
     assert results == [(str(output), len(b"key=Applied\n"), output.stat().st_size)]
 
 
@@ -945,7 +947,7 @@ def test_locpack_worker_shared_mode_merges_enabled_sources_without_user(monkeypa
         "user": {"personal_key": "Personal edit", "personal_only": "Private value"},
     }
     hierarchy = ["global", "enhancements", "user"]
-    monkeypatch.setattr(AppSettings, "get_active_channel", staticmethod(lambda: "LIVE"))
+    monkeypatch.setattr(AppSettings, "get_active_channel", staticmethod(lambda: "PTU"))
     monkeypatch.setattr(AppSettings, "get_user_data_dir", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(AppSettings, "get_cache_dir", staticmethod(lambda: cache_dir))
     monkeypatch.setattr(AppSettings, "get_enabled_enhancement_categories", staticmethod(lambda: {"ship_descs"}))
@@ -962,8 +964,10 @@ def test_locpack_worker_shared_mode_merges_enabled_sources_without_user(monkeypa
 
     assert errors == []
     with zipfile.ZipFile(output) as archive:
-        assert archive.namelist() == ["global.ini"]
-        exported = archive.read("global.ini").decode("utf-8")
+        member = "PTU/data/Localization/english/global.ini"
+        assert archive.namelist() == ["README.txt", member]
+        assert rb"StarCitizen\PTU\data\Localization\english\global.ini" in archive.read("README.txt")
+        exported = archive.read(member).decode("utf-8")
     assert "base_key=Stock" in exported
     assert "shared_key=Enhanced" in exported
     assert "personal_key=Stock" in exported

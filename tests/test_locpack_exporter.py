@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import zipfile
 from datetime import datetime
 
@@ -43,19 +44,42 @@ class TestDefaultLocpackFilename:
 
 # ── write_locpack_zip ─────────────────────────────────────────────────────────
 class TestWriteLocpackZip:
-    def test_writes_global_ini_at_zip_root(self, tmp_path):
-        """Zip should contain global.ini at the root, no nested dirs —
-        recipients drop straight into the game's loc directory."""
+    def test_writes_channel_folder_layout_and_root_installation_guide(self, tmp_path):
         src = tmp_path / "global.ini"
         payload = b"vehicle_NameTestShip=Test Ship\nvehicle_NameTestCar=Test Car\n"
         src.write_bytes(payload)
         dest = tmp_path / "out.zip"
 
-        write_locpack_zip(src, dest)
+        write_locpack_zip(src, dest, channel="LIVE")
 
         with zipfile.ZipFile(dest) as zf:
-            names = zf.namelist()
-        assert names == ["global.ini"]
+            member = "LIVE/data/Localization/english/global.ini"
+            assert zf.namelist() == ["README.txt", member]
+            assert zf.read(member) == payload
+            guide = zf.read("README.txt").decode("utf-8")
+        assert r"StarCitizen\LIVE\data\Localization\english\global.ini" in guide
+        assert "copy its data folder" in guide
+        assert "restore your backup" in guide
+
+    def test_extracts_into_game_with_no_localization_subfolders(self, tmp_path):
+        source = tmp_path / "global.ini"
+        source.write_bytes(b"key=Shared value\n")
+        dest = tmp_path / "pack.zip"
+        write_locpack_zip(source, dest, channel="LIVE")
+
+        extracted = tmp_path / "extracted"
+        extracted.mkdir()
+        game_live = tmp_path / "StarCitizen" / "LIVE"
+        game_live.mkdir(parents=True)
+        (game_live / "Data.p4k").write_bytes(b"placeholder")
+
+        with zipfile.ZipFile(dest) as zf:
+            zf.extractall(extracted)
+        shutil.copytree(extracted / "LIVE" / "data", game_live / "data", dirs_exist_ok=True)
+
+        installed = game_live / "data" / "Localization" / "english" / "global.ini"
+        assert installed.read_bytes() == b"key=Shared value\n"
+        assert (extracted / "README.txt").is_file()
 
     def test_returns_source_size(self, tmp_path):
         src = tmp_path / "global.ini"
@@ -63,7 +87,7 @@ class TestWriteLocpackZip:
         src.write_bytes(payload)
         dest = tmp_path / "out.zip"
 
-        result = write_locpack_zip(src, dest)
+        result = write_locpack_zip(src, dest, channel="LIVE")
 
         assert result == len(payload)
 
@@ -73,10 +97,10 @@ class TestWriteLocpackZip:
         dest = tmp_path / "out.zip"
         dest.write_bytes(b"stale data")
 
-        write_locpack_zip(src, dest)
+        write_locpack_zip(src, dest, channel="LIVE")
 
         with zipfile.ZipFile(dest) as zf:
-            assert zf.read("global.ini") == b"first=value\n"
+            assert zf.read("LIVE/data/Localization/english/global.ini") == b"first=value\n"
 
     def test_uses_deflate_compression(self, tmp_path):
         src = tmp_path / "global.ini"
@@ -84,18 +108,29 @@ class TestWriteLocpackZip:
         src.write_bytes(b"key=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n" * 500)
         dest = tmp_path / "out.zip"
 
-        write_locpack_zip(src, dest)
+        write_locpack_zip(src, dest, channel="LIVE")
 
         with zipfile.ZipFile(dest) as zf:
-            info = zf.getinfo("global.ini")
+            info = zf.getinfo("LIVE/data/Localization/english/global.ini")
         assert info.compress_type == zipfile.ZIP_DEFLATED
+
+    def test_rejects_an_unsupported_channel_without_overwriting_zip(self, tmp_path):
+        source = tmp_path / "global.ini"
+        source.write_bytes(b"key=Applied\n")
+        dest = tmp_path / "out.zip"
+        dest.write_bytes(b"existing")
+
+        with pytest.raises(ValueError, match="Unknown channel"):
+            write_locpack_zip(source, dest, channel=r"..\other")
+
+        assert dest.read_bytes() == b"existing"
 
     def test_raises_if_source_missing(self, tmp_path):
         src = tmp_path / "does_not_exist.ini"
         dest = tmp_path / "out.zip"
 
         with pytest.raises(FileNotFoundError, match="Applied global.ini not found"):
-            write_locpack_zip(src, dest)
+            write_locpack_zip(src, dest, channel="LIVE")
 
     def test_refuses_to_overwrite_applied_source(self, tmp_path):
         source = tmp_path / "global.ini"
@@ -103,7 +138,7 @@ class TestWriteLocpackZip:
         source.write_bytes(original)
 
         with pytest.raises(ValueError, match="must not overwrite an input file"):
-            write_locpack_zip(source, source)
+            write_locpack_zip(source, source, channel="LIVE")
 
         assert source.read_bytes() == original
 
@@ -117,11 +152,13 @@ class TestWriteLocpackZip:
         }
         dest = tmp_path / "shared.zip"
 
-        write_shared_locpack_zip(base, sources, ["global", "enhancements", "user"], dest)
+        write_shared_locpack_zip(base, sources, ["global", "enhancements", "user"], dest, channel="PTU")
 
         with zipfile.ZipFile(dest) as zf:
-            assert zf.namelist() == ["global.ini"]
-            exported = zf.read("global.ini").decode("utf-8")
+            member = "PTU/data/Localization/english/global.ini"
+            assert zf.namelist() == ["README.txt", member]
+            assert rb"StarCitizen\PTU\data\Localization\english\global.ini" in zf.read("README.txt")
+            exported = zf.read(member).decode("utf-8")
 
         assert "base_key=Stock" in exported
         assert "shared_key=Enhanced" in exported
@@ -135,6 +172,6 @@ class TestWriteLocpackZip:
         base.write_bytes(original)
 
         with pytest.raises(ValueError, match="must not overwrite an input file"):
-            write_shared_locpack_zip(base, {"global": {"stock": "Base"}}, ["global"], base)
+            write_shared_locpack_zip(base, {"global": {"stock": "Base"}}, ["global"], base, channel="LIVE")
 
         assert base.read_bytes() == original
