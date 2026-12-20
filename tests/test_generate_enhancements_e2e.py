@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -143,3 +144,51 @@ def test_generator_main_writes_ship_fuel_outputs(gen_module, forge):
     assert output["tank_desc"].startswith("Stock tank")
     assert "Flow Mult: Hydrogen Flow: x3  |  Quantum Flow: x1" in output["tank_desc"]
     assert "Capacity: 128" in output["tank_desc"]
+
+
+def test_generator_main_writes_vehicles_armor_resistance_and_report(gen_module, forge):
+    forge_dir, base_ini = forge
+    records = forge_dir / "raw" / "libs" / "foundry" / "records"
+    _write(
+        records / "damage" / "lightarmor.xml",
+        '<DamageResistanceMacro.LightArmor __type="DamageResistanceMacro" __ref="light-ref"><damageResistance>'
+        '<PhysicalResistance Multiplier="0.8"/></damageResistance></DamageResistanceMacro.LightArmor>',
+    )
+    _write(
+        records / "entities" / "scitem" / "characters" / "human" / "armor" / "light.xml",
+        '<EntityClassDefinition.Light><Localization Description="@light_desc"/>'
+        '<SCItemSuitArmorParams damageResistance="light-ref"/></EntityClassDefinition.Light>',
+    )
+    _write(
+        records / "entities" / "spaceships" / "argo_hauler.xml",
+        '<EntityClassDefinition.ARGO_Hauler><VehicleComponentParams vehicleDescription="@vehicle_DescARGO_Hauler" '
+        'crewSize="1"/><SItemPortLoadoutEntryParams itemPortName="hardpoint_controller_flight" '
+        'entityClassName="Controller_Flight_ARGO_Hauler"/></EntityClassDefinition.ARGO_Hauler>',
+    )
+    _write(
+        records / "entities" / "groundvehicles" / "grin_rover.xml",
+        '<EntityClassDefinition.GRIN_Rover><VehicleComponentParams vehicleDescription="@vehicle_DescGRIN_Rover" '
+        'crewSize="2"/></EntityClassDefinition.GRIN_Rover>',
+    )
+    with base_ini.open("a", encoding="utf-8") as handle:
+        handle.write("light_desc=Light armor\nvehicle_DescARGO_Hauler=Hauler\nvehicle_DescGRIN_Rover=Rover\n")
+
+    gen_module.main(base_ini, forge_dir=forge_dir, categories={"ship_descs", "fps_armor_descs"}, max_workers=1)
+
+    ships = gen_module.parse_ini(base_ini.parent / gen_module.ENHANCEMENT_OUTPUT_FILES["ship_descs"])
+    armor = gen_module.parse_ini(base_ini.parent / gen_module.ENHANCEMENT_OUTPUT_FILES["fps_armor_descs"])
+    report = json.loads((base_ini.parent / "dataforge_compatibility_report.json").read_text(encoding="utf-8"))
+
+    assert "Crew: 2" in ships["vehicle_DescGRIN_Rover"]
+    assert "SCM:" not in ships["vehicle_DescARGO_Hauler"]
+    assert "Damage Reduction: Physical 20%" in armor["light_desc"]
+    assert report["missing_flight_controllers"] == {
+        "Controller_Flight_ARGO_Hauler": {"count": 1, "sources": ["argo_hauler"]}
+    }
+
+    gen_module.main(base_ini, forge_dir=forge_dir, categories={"fps_armor_descs"}, max_workers=1)
+    report = json.loads((base_ini.parent / "dataforge_compatibility_report.json").read_text(encoding="utf-8"))
+
+    assert report["missing_flight_controllers"] == {
+        "Controller_Flight_ARGO_Hauler": {"count": 1, "sources": ["argo_hauler"]}
+    }

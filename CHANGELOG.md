@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-20
+
 ### Added
 
+- Armor & Suits descriptions show per-damage-type reduction, temperature rating,
+  and radiation protection from game data.
+- Ground vehicles such as the Cyclone, Ursa, Raptor, and Auxilia get ship-style
+  stats (crew, size, role, components, armor, insurance). Flight speeds appear
+  only when the game data includes a flight controller.
 - Mission cooldowns include configured contract and nested-subcontract overrides.
 - Mission details can show rank requirements, static availability,
   combat encounter groups, and possible destination criteria when available in
@@ -18,10 +25,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The About tab shows the current app features and preserves the dynamic version heading.
+- Updating requires a one-time DataForge re-extract so armor resistance data is cached;
+  the app prompts for it.
 
 ### Fixed
 
 - Menu Heading Reset restores the active patch's stock heading rather than the merged value.
+- Ships sharing a description with another entity use their own stats; for example,
+  a comm probe no longer shows another vehicle's flight speeds.
+- Armor signature lines with all-zero values are omitted.
+- A ship whose flight controller is missing from game data gets no flight stats,
+  and the compatibility report lists the missing controller.
 
 ## [1.5.3] - 2026-11-16
 

@@ -293,8 +293,10 @@ def test_fps_armor_formatter_outputs_signature_stats(gen_module):
     root = _xml(
         """
         <Entity>
-          <TemperatureResistance MinResistance="-70" MaxResistance="100" />
-          <RadiationResistance MaximumRadiationCapacity="26800" RadiationDissipationRate="145.8" />
+          <SCItemClothingParams>
+            <TemperatureResistance MinResistance="-70" MaxResistance="100" />
+            <RadiationResistance MaximumRadiationCapacity="26800" RadiationDissipationRate="145.8" />
+          </SCItemClothingParams>
           <ItemSuitArmorSignatureParams signatureType="Electromagnetic" signatureEmission="20"
             signatureReductionWeighted="0" signatureReductionAbsolute="0" />
           <ItemSuitArmorSignatureParams signatureType="Infrared" signatureEmission="0"
@@ -308,8 +310,93 @@ def test_fps_armor_formatter_outputs_signature_stats(gen_module):
     assert "Electromagnetic Signature: Emission: 20" in out
     assert "Infrared Signature: Emission: 0" in out
     assert "Absolute Reduction: 65" in out
-    assert "Temperature Resistance:" not in out
-    assert "Radiation:" not in out
+    assert "Temp. Rating: -70 / 100 °C" in out
+    assert "Radiation Protection: 26,800 REM  |  Radiation Scrub Rate: 145.8 REM/s" in out
+    assert "Damage Reduction:" not in out
+
+
+_RESISTANCE_XML = """
+<DamageResistanceMacro.UndersuitArmor __type="DamageResistanceMacro" __ref="res-ref">
+  <damageResistance>
+    <PhysicalResistance Multiplier="0.95" Threshold="0" />
+    <EnergyResistance Multiplier="0.95" Threshold="0" />
+    <DistortionResistance Multiplier="0.95" Threshold="0" />
+    <ThermalResistance Multiplier="0.95" Threshold="0" />
+    <BiochemicalResistance Multiplier="0.95" Threshold="0" />
+    <StunResistance Multiplier="0.9" Threshold="0" />
+  </damageResistance>
+  <impactForceResistance impactForceResistance="0.75" />
+</DamageResistanceMacro.UndersuitArmor>
+"""
+
+
+def test_fps_armor_formatter_outputs_damage_reduction(gen_module):
+    root = _xml('<Entity><SCItemSuitArmorParams damageResistance="res-ref" /></Entity>')
+
+    out = gen_module.enhancements_fps_armor(root, _xml(_RESISTANCE_XML))
+
+    assert (
+        "Damage Reduction: Physical 5%  |  Energy 5%  |  Distortion 5%  |  Thermal 5%"
+        "  |  Biochemical 5%  |  Stun 10%  |  Impact 25%"
+    ) in out
+
+
+def test_fps_armor_formatter_omits_all_zero_signatures(gen_module):
+    root = _xml(
+        """
+        <Entity>
+          <SCItemClothingParams>
+            <TemperatureResistance MinResistance="0" MaxResistance="0" />
+            <RadiationResistance MaximumRadiationCapacity="0" RadiationDissipationRate="0" />
+          </SCItemClothingParams>
+          <ItemSuitArmorSignatureParams signatureType="Electromagnetic" signatureEmission="0"
+            signatureReductionWeighted="0" signatureReductionAbsolute="0" />
+          <ItemSuitArmorSignatureParams signatureType="Infrared" signatureEmission="0"
+            signatureReductionWeighted="0" signatureReductionAbsolute="0" />
+        </Entity>
+        """
+    )
+
+    assert gen_module.enhancements_fps_armor(root) == ""
+
+
+def test_damage_resistance_lookup_indexes_only_resistance_macros(gen_module, tmp_path):
+    damage_dir = tmp_path / "damage"
+    damage_dir.mkdir()
+    (damage_dir / "undersuitarmor.xml").write_text(_RESISTANCE_XML, encoding="utf-8")
+    (damage_dir / "damageballistic.xml").write_text(
+        '<DamageMacro.DamageBallistic __type="DamageMacro" __ref="dmg-ref" />', encoding="utf-8"
+    )
+
+    lookup = gen_module.build_damage_resistance_lookup(damage_dir)
+
+    assert set(lookup) == {"res-ref"}
+    assert gen_module.build_damage_resistance_lookup(tmp_path / "missing") == {}
+
+
+def test_armor_scan_resolves_resistance_and_logs_missing_records(gen_module, tmp_path, caplog):
+    armor_dir = tmp_path / "armor"
+    armor_dir.mkdir()
+    for name, key, ref in (
+        ("resolved.xml", "resolved_desc", "res-ref"),
+        ("dangling.xml", "dangling_desc", "unknown-ref"),
+    ):
+        (armor_dir / name).write_text(
+            f'<EntityClassDefinition.Example><Localization Description="@{key}"/>'
+            f'<SCItemSuitArmorParams damageResistance="{ref}"/>'
+            '<ItemSuitArmorSignatureParams signatureType="Electromagnetic" signatureEmission="5"/>'
+            "</EntityClassDefinition.Example>",
+            encoding="utf-8",
+        )
+    lookup = {"res-ref": _xml(_RESISTANCE_XML)}
+
+    with caplog.at_level("WARNING"):
+        out = gen_module.scan_armor_dirs((armor_dir,), {"resolved_desc": "A", "dangling_desc": "B"}, lookup)
+
+    assert "Damage Reduction: Physical 5%" in out["resolved_desc"]
+    assert "Damage Reduction" not in out["dangling_desc"]
+    assert "Electromagnetic Signature: Emission: 5" in out["dangling_desc"]
+    assert "unknown-ref" in caplog.text
 
 
 def _armor_xml(path: Path, key: str, emission: str) -> None:
@@ -1251,6 +1338,65 @@ def test_spaceship_controller_loadout_fallback_preserves_primary(gen_module, tmp
     assert ("330" if primary else "220") in output["ship_desc"]
     if primary:
         assert "220" not in output["ship_desc"]
+
+
+def _vehicle_xml(path: Path, class_name: str, key: str, controller: str = "", crew: str = "1") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    loadout = (
+        f'<SItemPortLoadoutEntryParams itemPortName="hardpoint_controller_flight" entityClassName="{controller}"/>'
+        if controller
+        else ""
+    )
+    path.write_text(
+        f"<EntityClassDefinition.{class_name}>"
+        f'<VehicleComponentParams vehicleDescription="@{key}" crewSize="{crew}"/>{loadout}'
+        f"</EntityClassDefinition.{class_name}>",
+        encoding="utf-8",
+    )
+
+
+def test_spaceship_shared_key_prefers_matching_entity_over_borrowed_controller(gen_module, tmp_path):
+    ships = tmp_path / "spaceships"
+    controllers = tmp_path / "controllers"
+    controllers.mkdir()
+    _vehicle_xml(ships / "aaa_objective.xml", "AAA_Objective", "vehicle_DescProbe_A", "Controller_Flight_Hauler")
+    _vehicle_xml(ships / "probe_a.xml", "Probe_A", "vehicle_DescProbe_A", crew="2")
+    (controllers / "controller_flight_hauler.xml").write_text(
+        '<Controller><IFCSParams scmSpeed="170"/></Controller>', encoding="utf-8"
+    )
+
+    output = gen_module.scan_spaceships(
+        ships, gen_module.build_controller_lookup(controllers), {"vehicle_DescProbe_A": "Probe"}
+    )
+
+    assert "Crew: 2" in output["vehicle_DescProbe_A"]
+    assert "SCM:" not in output["vehicle_DescProbe_A"]
+
+
+def test_scan_spaceships_includes_ground_vehicles_without_flight_stats(gen_module, tmp_path):
+    ships = tmp_path / "spaceships"
+    ground = tmp_path / "groundvehicles"
+    ships.mkdir()
+    _vehicle_xml(ground / "grin_rover.xml", "GRIN_Rover", "vehicle_DescGRIN_Rover", crew="2")
+
+    output = gen_module.scan_spaceships((ships, ground), {}, {"vehicle_DescGRIN_Rover": "Rover"})
+
+    assert output["vehicle_DescGRIN_Rover"].startswith("Rover")
+    assert "Crew: 2" in output["vehicle_DescGRIN_Rover"]
+    assert "SCM:" not in output["vehicle_DescGRIN_Rover"]
+
+
+def test_scan_spaceships_records_dangling_flight_controller(gen_module, tmp_path, caplog):
+    ships = tmp_path / "spaceships"
+    _vehicle_xml(ships / "argo_hauler.xml", "ARGO_Hauler", "vehicle_DescARGO_Hauler", "Controller_Flight_ARGO_Hauler")
+    missing: dict = {}
+
+    with caplog.at_level("WARNING"):
+        output = gen_module.scan_spaceships(ships, {}, {"vehicle_DescARGO_Hauler": "Hauler"}, None, missing)
+
+    assert missing == {"Controller_Flight_ARGO_Hauler": {"count": 1, "sources": ["argo_hauler"]}}
+    assert "Controller_Flight_ARGO_Hauler" in caplog.text
+    assert "SCM:" not in output["vehicle_DescARGO_Hauler"]
 
 
 def test_generated_mission_details_show_rank_and_named_chain_requirements(gen_module, tmp_path):

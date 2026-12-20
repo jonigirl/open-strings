@@ -1,5 +1,10 @@
 # TODO
 
+## 1.6.0 Work
+
+- [x] Review generation against Star Citizen 5.0 LIVE data (2026-12-20): armor stats gain damage reduction, temperature, and radiation lines; 30 ground-vehicle descriptions gain stats; 2 shared ship descriptions now use their own entity; 1 missing flight controller is reported. Upgrading requires one DataForge re-extract.
+- [ ] Re-extract LIVE DataForge in the installed 1.6.0 build and confirm armor resistance lines appear.
+
 ## Today: Local Testing Build
 
 - [x] Complete the deferred audits, implementation, and documentation updates; final tests and static checks pass.

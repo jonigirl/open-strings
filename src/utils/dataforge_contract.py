@@ -2,7 +2,7 @@
 
 from types import MappingProxyType
 
-ENHANCEMENTS_GENERATION_CONTRACT_VERSION = 4
+ENHANCEMENTS_GENERATION_CONTRACT_VERSION = 5
 
 # Paths relative to ``libs/foundry/records`` that the persistent cache retains.
 DATAFORGE_KEEP_SUBPATHS: tuple[str, ...] = (
@@ -21,6 +21,7 @@ DATAFORGE_KEEP_SUBPATHS: tuple[str, ...] = (
     "ammoparams/vehicle",
     "ammoparams/fps",
     "reputation/rewards/missionrewards_reputation",
+    "damage",
 )
 
 DATAFORGE_KEEP_FILE_GLOBS: tuple[str, ...] = ("actor/actors/argo_atls*.xml",)
@@ -30,9 +31,10 @@ DATAFORGE_CATEGORY_SUBTREES = MappingProxyType(
     {
         "ships": (
             "foundry/records/entities/spaceships",
+            "foundry/records/entities/groundvehicles",
             "foundry/records/entities/scitem",
         ),
-        "components": ("foundry/records/entities/scitem",),
+        "components": ("foundry/records/entities/scitem", "foundry/records/damage"),
         "ship_weapons": (
             "foundry/records/entities/scitem",
             "foundry/records/ammoparams/vehicle",

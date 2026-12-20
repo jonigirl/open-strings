@@ -72,10 +72,10 @@ _GLOBAL_INI_RELATIVE = Path("data/Localization/english/global.ini")
 # ``tests/test_pak_extraction.py`` derives generator reads from its AST and
 # verifies they remain covered by this contract.
 DATAFORGE_IDENTITY_FILE = ".dataforge_identity.json"
-DATAFORGE_CACHE_SCHEMA_VERSION = 3
+DATAFORGE_CACHE_SCHEMA_VERSION = 4
 DATAFORGE_PRISTINE_DIR = "pristine"
 DATAFORGE_PATCHED_DIR = "raw"
-DATAFORGE_REQUIRED_HEALTH_SUBPATHS = ("entities/scitem", "entities/spaceships")
+DATAFORGE_REQUIRED_HEALTH_SUBPATHS = ("entities/scitem", "entities/spaceships", "entities/groundvehicles", "damage")
 _EXPORT_ERROR_DETAIL_LIMIT = 5
 _HEALTH_PROGRESS_INTERVAL = 256
 DATAFORGE_EXPORT_MANIFEST = ".unforge-export.json"

@@ -1,6 +1,6 @@
 [project]
 name = "open-strings"
-version = "1.5.3"
+version = "1.6.0"
 description = "Open Strings desktop app"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -249,14 +249,14 @@ class TestDirtyCategories:
         assert translated == {"ship_descs", "mission_rewards"}
 
     @pytest.mark.parametrize(
-        "entity_path",
+        ("entity_path", "expected"),
         [
-            "entities/groundvehicles/example.xml",
-            "actor/actors/argo_atls_example.xml",
-            "actor/actors/00000000-0000-0000-0000-000000000001.xml",
+            ("entities/groundvehicles/example.xml", {"missions", "ships"}),
+            ("actor/actors/argo_atls_example.xml", {"missions"}),
+            ("actor/actors/00000000-0000-0000-0000-000000000001.xml", {"missions"}),
         ],
     )
-    def test_new_reward_name_change_routes_to_missions(self, tmp_path, entity_path):
+    def test_new_reward_name_change_routes_to_missions(self, tmp_path, entity_path, expected):
         from src.utils.app_constants import DIFF_CATEGORY_TO_GENERATOR_KEYS
 
         source = tmp_path / "foundry/records" / entity_path
@@ -264,8 +264,8 @@ class TestDirtyCategories:
         update_manifest(tmp_path)
         _write_xml(source, '<Record value="B"/>')
         dirty = dirty_categories(tmp_path)
-        assert dirty == {"missions"}
-        assert {key for category in dirty for key in DIFF_CATEGORY_TO_GENERATOR_KEYS[category]} == {"mission_rewards"}
+        assert dirty == expected
+        assert "mission_rewards" in {key for category in dirty for key in DIFF_CATEGORY_TO_GENERATOR_KEYS[category]}
 
     def test_returns_empty_set_when_content_unchanged_despite_mtime(self, tmp_path: Path) -> None:
         ship = tmp_path / "foundry" / "records" / "entities" / "spaceships" / "ship.xml"
@@ -336,6 +336,17 @@ class TestCategorySubtreesPaths:
         test_path = "foundry/records/entities/spaceships/DRAK_Cutlass_Black.xml"
         matches = [cat for cat, subtrees in CATEGORY_SUBTREES.items() if any(test_path.startswith(p) for p in subtrees)]
         assert "ships" in matches, f"'ships' not matched by {test_path!r}"
+
+    @pytest.mark.parametrize(
+        ("test_path", "category"),
+        [
+            ("foundry/records/entities/groundvehicles/misc_raptor.xml", "ships"),
+            ("foundry/records/damage/undersuitarmor.xml", "components"),
+        ],
+    )
+    def test_category_covers_vehicle_and_resistance_records(self, test_path: str, category: str) -> None:
+        matches = [cat for cat, subtrees in CATEGORY_SUBTREES.items() if any(test_path.startswith(p) for p in subtrees)]
+        assert category in matches, f"{category!r} not matched by {test_path!r}"
 
     def test_missions_category_covers_contractgenerator(self) -> None:
         test_path = "foundry/records/contracts/contractgenerator/vaughn_gen.xml"

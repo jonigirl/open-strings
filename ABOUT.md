@@ -3,7 +3,7 @@
 ## Features
 
 - Edit localization strings with search, filters, and a live preview.
-- Generate optional enhancements for ships, components, weapons, armor, missions, commodities, and journal entries.
+- Generate optional enhancements for ships and ground vehicles, components, weapons, armor, missions, commodities, and journal entries.
 - Keep LIVE, PTU, EPTU, HOTFIX, and TECH-PREVIEW data, edits, and backups separate.
 - Apply changes with automatic backups and restore a validated backup when needed.
 - Export the applied localization or a shared version without personal edits.

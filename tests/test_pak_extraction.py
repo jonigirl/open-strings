@@ -742,6 +742,12 @@ class TestDataForgeExtraction:
                 spaceships = records.parent / "spaceships"
                 spaceships.mkdir()
                 (spaceships / "ship.xml").write_text("<ship/>", encoding="utf-8")
+                groundvehicles = records.parent / "groundvehicles"
+                groundvehicles.mkdir()
+                (groundvehicles / "vehicle.xml").write_text("<vehicle/>", encoding="utf-8")
+                damage = records.parent.parent / "damage"
+                damage.mkdir()
+                (damage / "resistance.xml").write_text("<damage/>", encoding="utf-8")
                 _write_export_manifest(Path(args[1]))
             return MagicMock(returncode=0, stdout="", stderr="")
 
@@ -1034,6 +1040,31 @@ class TestDataForgeKeepList:
         with pytest.raises(AssertionError, match="Unsupported dynamic DataForge records path"):
             _generator_read_subpaths("records.glob(pattern)")
 
+    def test_keep_list_change_requires_cache_schema_bump(self):
+        """Existing caches are only rebuilt on a schema bump, so keep-list edits must bump it too."""
+        assert (DATAFORGE_CACHE_SCHEMA_VERSION, DATAFORGE_KEEP_SUBPATHS, DATAFORGE_KEEP_FILE_GLOBS) == (
+            4,
+            (
+                "entities/scitem",
+                "entities/spaceships",
+                "entities/groundvehicles",
+                "entities/missions",
+                "entities/contracts",
+                "entities/jobterminal",
+                "contracts/contractgenerator",
+                "contracts/contracttemplates",
+                "crafting/blueprintrewards",
+                "crafting/blueprints/crafting",
+                "resourcetypedatabase",
+                "missionbroker/pu_missions",
+                "ammoparams/vehicle",
+                "ammoparams/fps",
+                "reputation/rewards/missionrewards_reputation",
+                "damage",
+            ),
+            ("actor/actors/argo_atls*.xml",),
+        ), "Update this snapshot and bump DATAFORGE_CACHE_SCHEMA_VERSION when the keep-list changes."
+
 
 @pytest.mark.unit
 class TestCopyFilteredRecords:
@@ -1145,14 +1176,19 @@ class TestDataForgeHealth:
         phase_progress = []
         validate_dataforge_cache(cache, progress.append, lambda *args: phase_progress.append(args))
         assert progress[0] == "Checking cached DataForge records…"
-        assert progress[1] == "Checking cached records: 0 / 2"
-        assert progress[-1] == "Checking cached records: 2 / 2"
-        assert phase_progress[0] == (0, 2, "Checking cached records: 0 / 2")
-        assert phase_progress[-1] == (2, 2, "Checking cached records: 2 / 2")
+        assert progress[1] == "Checking cached records: 0 / 4"
+        assert progress[-1] == "Checking cached records: 4 / 4"
+        assert phase_progress[0] == (0, 4, "Checking cached records: 0 / 4")
+        assert phase_progress[-1] == (4, 4, "Checking cached records: 4 / 4")
 
     def _write_required_xml(self, cache: Path) -> None:
-        records = cache / "raw" / "libs" / "foundry" / "records" / "entities"
-        for directory, content in (("scitem", "<item/>"), ("spaceships", "<ship/>")):
+        records = cache / "raw" / "libs" / "foundry" / "records"
+        for directory, content in (
+            ("entities/scitem", "<item/>"),
+            ("entities/spaceships", "<ship/>"),
+            ("entities/groundvehicles", "<vehicle/>"),
+            ("damage", "<damage/>"),
+        ):
             target = records / directory
             target.mkdir(parents=True)
             (target / "sample.xml").write_text(content, encoding="utf-8")
@@ -1163,7 +1199,12 @@ class TestDataForgeHealth:
 
         report = validate_dataforge_cache(cache)
 
-        assert report.xml_counts == {"entities/scitem": 1, "entities/spaceships": 1}
+        assert report.xml_counts == {
+            "entities/scitem": 1,
+            "entities/spaceships": 1,
+            "entities/groundvehicles": 1,
+            "damage": 1,
+        }
 
     def test_rejects_missing_required_subtree(self, tmp_path):
         cache = tmp_path / "dataforge"
@@ -1172,6 +1213,18 @@ class TestDataForgeHealth:
         (records / "sample.xml").write_text("<item/>", encoding="utf-8")
 
         with pytest.raises(RuntimeError, match="entities/spaceships"):
+            validate_dataforge_cache(cache)
+
+    @pytest.mark.parametrize("subpath", ["entities/groundvehicles", "damage"])
+    def test_rejects_missing_newly_required_subtrees(self, tmp_path, subpath):
+        cache = tmp_path / "dataforge"
+        self._write_required_xml(cache)
+        missing = cache / "raw" / "libs" / "foundry" / "records" / subpath
+        for path in missing.glob("*.xml"):
+            path.unlink()
+        missing.rmdir()
+
+        with pytest.raises(RuntimeError, match=f"no usable XML.*{subpath}"):
             validate_dataforge_cache(cache)
 
     def test_rejects_malformed_required_xml(self, tmp_path):
@@ -1206,7 +1259,12 @@ class TestDataForgeHealth:
         error_file = cache / "raw/libs/foundry/records" / relative
         error_file.write_text(content, encoding="utf-8")
         report = validate_dataforge_cache(cache)
-        assert report.xml_counts == {"entities/scitem": 1, "entities/spaceships": 1}
+        assert report.xml_counts == {
+            "entities/scitem": 1,
+            "entities/spaceships": 1,
+            "entities/groundvehicles": 1,
+            "damage": 1,
+        }
         assert report.export_error_files == (relative,)
         assert "1 files contain export errors" in report.summary_line()
         assert relative in caplog.text
@@ -1339,6 +1397,18 @@ class TestPatchedCacheRebuild:
         spaceship = pristine_xml.parents[1] / "spaceships" / "ship.xml"
         spaceship.parent.mkdir()
         spaceship.write_text("<ship/>", encoding="utf-8")
+        for layer in ("pristine", "raw"):
+            records = cache / layer / "libs" / "foundry" / "records"
+            for subpath, filename, content in (
+                ("entities/groundvehicles", "vehicle.xml", "<vehicle/>"),
+                ("damage", "resistance.xml", "<damage/>"),
+            ):
+                target = records / subpath / filename
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+        raw_spaceship = raw_xml.parents[1] / "spaceships" / "ship.xml"
+        raw_spaceship.parent.mkdir()
+        raw_spaceship.write_text("<ship/>", encoding="utf-8")
         (cache / ".dataforge_identity.json").write_text(
             json.dumps({"schema_version": DATAFORGE_CACHE_SCHEMA_VERSION, "patch_fingerprint": "old"}), encoding="utf-8"
         )
@@ -1352,7 +1422,7 @@ class TestPatchedCacheRebuild:
 
         assert rebuilt is True
         assert progress[0] == "Checking cached DataForge records…"
-        assert progress[-1] == "Checking cached records: 2 / 2"
+        assert progress[-1] == "Checking cached records: 4 / 4"
         assert pristine_xml.read_text(encoding="utf-8") == "<item>original</item>"
         assert raw_xml.read_text(encoding="utf-8") == "<item>new patch</item>"
         assert _read_dataforge_identity(cache)["patch_fingerprint"] == "new"
@@ -1378,6 +1448,18 @@ class TestPatchedCacheRebuild:
         spaceship = pristine_xml.parents[1] / "spaceships" / "ship.xml"
         spaceship.parent.mkdir()
         spaceship.write_text("<ship/>", encoding="utf-8")
+        for layer in ("pristine", "raw"):
+            records = cache / layer / "libs" / "foundry" / "records"
+            for subpath, filename, content in (
+                ("entities/groundvehicles", "vehicle.xml", "<vehicle/>"),
+                ("damage", "resistance.xml", "<damage/>"),
+            ):
+                target = records / subpath / filename
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+        raw_spaceship = raw_xml.parents[1] / "spaceships" / "ship.xml"
+        raw_spaceship.parent.mkdir()
+        raw_spaceship.write_text("<ship/>", encoding="utf-8")
         (cache / ".dataforge_identity.json").write_text(
             json.dumps({"schema_version": DATAFORGE_CACHE_SCHEMA_VERSION, "patch_fingerprint": "with-patch"}),
             encoding="utf-8",
@@ -1478,7 +1560,12 @@ class TestDataForgeCacheFreshStamp:
         cache = parent / "dataforge"
         for layer in ("pristine", "raw"):
             libs = cache / layer / "libs" / "foundry" / "records"
-            for subtree, content in (("entities/scitem", "<item/>"), ("entities/spaceships", "<ship/>")):
+            for subtree, content in (
+                ("entities/scitem", "<item/>"),
+                ("entities/spaceships", "<ship/>"),
+                ("entities/groundvehicles", "<vehicle/>"),
+                ("damage", "<damage/>"),
+            ):
                 target = libs / subtree
                 target.mkdir(parents=True)
                 (target / "sample.xml").write_text(content, encoding="utf-8")

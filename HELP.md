@@ -111,9 +111,12 @@ When Star Citizen updates, your edits are preserved in `<data folder>\<channel>\
   completion even when the initial availability flag is off, and abandonment
   cooldowns when re-acceptance is allowed, including recorded variation values.
   These are configured values, not live timers.
-- **Armor & Suits** adds signature data (emission and reductions) to FPS armor and
+- **Armor & Suits** adds damage reduction by type, temperature rating, radiation
+  protection, and non-zero signature data (emission and reductions) to FPS armor and
   helmet descriptions. It is separate from the **Gear** string category. When pieces
   share one description but have different stats, that description is left unchanged.
+- Ship stats also cover ground vehicles. Flight speeds are shown only when the game
+  data includes the vehicle's flight controller.
 - Weapons with fire modes at different rates list each rate, for example
   `Fire Rate: Auto 375 / Semi-Auto 300 RPM`.
 - DataForge export output appears live in the Log tab. An export may run for up

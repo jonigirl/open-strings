@@ -110,10 +110,10 @@ uv run pytest tests/ --tb=short
 
 ## Manual Testing Workflow
 
-### Local 1.5.3 Build Smoke Test
+### Local 1.6.0 Build Smoke Test
 
 1. Launch `dist/OpenStrings/OpenStrings.exe` or install
-   `dist/OpenStrings-1.5.3-Setup.exe`; confirm version 1.5.3. Local smoke builds may be unsigned or self-signed and are not release artifacts.
+   `dist/OpenStrings-1.6.0-Setup.exe`; confirm version 1.6.0. Local smoke builds may be unsigned or self-signed and are not release artifacts.
 2. Open the Log tab and pop it out before starting generation. Select PTU in Config,
    confirm the installed game path, and run Generate Enhancements. The first run
    after updating regenerates enhancements; allow several minutes after any required
@@ -125,7 +125,9 @@ uv run pytest tests/ --tb=short
    its tab. Check that earlier entries remain and appear only once. With all
    enhancement categories enabled, verify all 13 generated INIs are present.
 4. Enable **Armor & Suits** and confirm an armor or helmet description shows
-   signature lines. Fractional reductions keep one decimal place.
+   damage reduction, temperature, radiation, and non-zero signature lines.
+   Fractional reductions keep one decimal place. Confirm a ground vehicle
+   description (for example the Cyclone) shows ship stats without flight speeds.
 5. Check an FPS weapon with several fire modes (for example a rifle with auto and
    semi-auto). Differing rates are listed per mode.
 6. Check mission descriptions with configured personal and abandonment cooldowns.
@@ -540,6 +542,6 @@ uv run --locked --resolution lowest-direct python -m pytest tests/ -p no:xdist -
 
 ---
 
-**Last Updated**: 2026-11-08
-**For Version**: 1.5.3
+**Last Updated**: 2026-12-20
+**For Version**: 1.6.0
 ````

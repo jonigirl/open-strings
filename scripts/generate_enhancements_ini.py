@@ -3075,16 +3075,25 @@ _enh_formatters._armor_stats_block = _armor_stats_block
 
 
 def scan_spaceships(
-    spaceships_dir: Path,
+    vehicle_dirs: Path | Iterable[Path],
     controller_lookup: dict,
     loc: dict,
     armor_lookup: dict | None = None,
+    missing_controllers: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, str]:
-    """Scan DataForge spaceship entities and generate ship stat descriptions."""
+    """Scan DataForge spaceship and ground vehicle entities and generate stat descriptions.
+
+    When several entities share one description key, the entity whose class
+    name matches the key is preferred; otherwise the first entity in path
+    order wins. An unrelated entity never supplies stats for a key that its
+    own matching entity already describes.
+    """
     out: dict[str, str] = {}
     matched = missed = skipped = 0
+    candidates: dict[str, list[tuple[str, str]]] = {}
+    dirs = (vehicle_dirs,) if isinstance(vehicle_dirs, Path) else tuple(vehicle_dirs)
 
-    for xml_file in sorted(spaceships_dir.glob("*.xml")):
+    for xml_file in (xml_file for vehicle_dir in dirs for xml_file in sorted(vehicle_dir.glob("*.xml"))):
         try:
             root = ET.parse(xml_file).getroot()
         except ET.ParseError:
@@ -3114,15 +3123,23 @@ def scan_spaceships(
         # Match ship class to flight controller
         ship_class = _record_class_name(root, xml_file).lower()
         controller_root = controller_lookup.get(ship_class)
+        dangling_controller = ""
         if controller_root is None:
             for entry in root.iter("SItemPortLoadoutEntryParams"):
                 if entry.get("itemPortName", "").lower() != _FLIGHT_CONTROLLER_PORT:
                     continue
-                controller_class = entry.get("entityClassName", "").lower()
+                controller_name = entry.get("entityClassName", "")
+                controller_class = controller_name.lower()
                 if controller_class.startswith(_FLIGHT_CONTROLLER_PREFIX):
                     controller_root = controller_lookup.get(controller_class[len(_FLIGHT_CONTROLLER_PREFIX) :])
                     if controller_root is not None:
                         break
+                    dangling_controller = dangling_controller or controller_name
+        if controller_root is None and dangling_controller and missing_controllers is not None:
+            record = missing_controllers.setdefault(dangling_controller, {"count": 0, "sources": []})
+            record["count"] += 1
+            if len(record["sources"]) < 5:
+                record["sources"].append(stem)
 
         try:
             block = enhancements_ship_dataforge(root, controller_root, loc, armor_lookup)
@@ -3130,15 +3147,26 @@ def scan_spaceships(
             logger.warning(f"Ship enhancements failed for {xml_file.name}: {e}")
             continue
 
+        candidates.setdefault(loc_key, []).append((ship_class, block))
+
+    for loc_key, entries in candidates.items():
+        own_class = loc_key[len("vehicle_Desc") :].lower() if loc_key.lower().startswith("vehicle_desc") else ""
+        own_entries = [block for ship_class, block in entries if ship_class == own_class]
+        block = own_entries[0] if own_entries else next((block for _, block in entries if block), "")
         if block:
-            # Deduplicate: first match for a given key wins
-            if loc_key not in out:
-                out[loc_key] = append_enhancements(base_value, block)
-                matched += 1
+            out[loc_key] = append_enhancements(loc[loc_key], block)
+            matched += 1
         else:
             missed += 1
 
-    logger.info(f"Spaceships: {matched} matched, {missed} no enhancements/key, {skipped} skipped (AI/templates)")
+    if missing_controllers:
+        for controller_name, record in sorted(missing_controllers.items()):
+            logger.warning(
+                f"Flight controller {controller_name} referenced by {', '.join(record['sources'])} "
+                "is missing from the DataForge export; flight stats omitted"
+            )
+
+    logger.info(f"Vehicles: {matched} matched, {missed} no enhancements/key, {skipped} skipped (AI/templates)")
     return out
 
 
@@ -3386,9 +3414,31 @@ def scan_entity_dir(
     return out
 
 
-def scan_armor_dirs(armor_dirs: Iterable[Path], loc: dict[str, str]) -> dict[str, str]:
-    """Return armor signature enhancements, omitting shared descriptions whose pieces disagree."""
+def build_damage_resistance_lookup(damage_dir: Path) -> dict[str, ET.Element]:
+    """Index DamageResistanceMacro records by their __ref GUID."""
+    lookup: dict[str, ET.Element] = {}
+    if not damage_dir.exists():
+        logger.warning(f"Damage resistance dir not found: {damage_dir}")
+        return lookup
+    for xml_file in damage_dir.rglob("*.xml"):
+        try:
+            root = ET.parse(xml_file).getroot()
+        except ET.ParseError:
+            continue
+        ref = root.get("__ref")
+        if ref and _is_record_type(root, "DamageResistanceMacro"):
+            lookup[ref] = root
+    return lookup
+
+
+def scan_armor_dirs(
+    armor_dirs: Iterable[Path],
+    loc: dict[str, str],
+    resistance_lookup: dict[str, ET.Element] | None = None,
+) -> dict[str, str]:
+    """Return armor stat enhancements, omitting shared descriptions whose pieces disagree."""
     blocks_by_key: dict[str, set[str]] = {}
+    missing_resistances: dict[str, int] = {}
     for armor_dir in armor_dirs:
         if not armor_dir.exists():
             continue
@@ -3399,7 +3449,13 @@ def scan_armor_dirs(armor_dirs: Iterable[Path], loc: dict[str, str]) -> dict[str
                 continue
             key = _loc_key(root)
             if key and key in loc:
-                blocks_by_key.setdefault(key, set()).add(enhancements_fps_armor(root))
+                resistance_ref = _attr(root, "SCItemSuitArmorParams", "damageResistance")
+                resistance_root = None
+                if resistance_ref and resistance_ref != NULL_UUID:
+                    resistance_root = (resistance_lookup or {}).get(resistance_ref)
+                    if resistance_root is None:
+                        missing_resistances[resistance_ref] = missing_resistances.get(resistance_ref, 0) + 1
+                blocks_by_key.setdefault(key, set()).add(enhancements_fps_armor(root, resistance_root))
 
     out: dict[str, str] = {}
     ambiguous: list[str] = []
@@ -3410,8 +3466,14 @@ def scan_armor_dirs(armor_dirs: Iterable[Path], loc: dict[str, str]) -> dict[str
         block = next(iter(blocks))
         if block:
             out[key] = append_enhancements(loc[key], block)
+    if missing_resistances:
+        logger.warning(
+            f"FPS armor: {len(missing_resistances)} damage-resistance record(s) not found in the DataForge cache "
+            f"({sum(missing_resistances.values())} armor records); resistance stats omitted for those items: "
+            + ", ".join(sorted(missing_resistances)[:5])
+        )
     if ambiguous:
-        logger.info(f"FPS armor: omitted {len(ambiguous)} shared descriptions with conflicting signatures")
+        logger.info(f"FPS armor: omitted {len(ambiguous)} shared descriptions with conflicting stats")
     return out
 
 
@@ -3495,6 +3557,16 @@ def main(
         lambda: collect_component_tag_fallbacks(records / "entities" / "scitem", loc),
         dependency_key=dependency_key,
     )
+    report_path = output_dir / "dataforge_compatibility_report.json"
+    missing_flight_controllers: dict[str, dict[str, Any]] = {}
+    if not _want("ship_descs") and report_path.exists():
+        existing_report = json.loads(report_path.read_text(encoding="utf-8"))
+        if not isinstance(existing_report, dict):
+            raise ValueError(f"Invalid DataForge compatibility report at {report_path}")
+        existing_missing_controllers = existing_report.get("missing_flight_controllers", {})
+        if not isinstance(existing_missing_controllers, dict):
+            raise ValueError(f"Invalid missing_flight_controllers section in {report_path}")
+        missing_flight_controllers = existing_missing_controllers
 
     # ── Estimate total phases for determinate progress ────────────────────────
     # One tick per logical phase. The sink caps at total, so over-counting is
@@ -3860,14 +3932,15 @@ def main(
 
     def _gen_fps_armor() -> dict[str, str]:
         human_dir = records / "entities" / "scitem" / "characters" / "human"
-        out = scan_armor_dirs((human_dir / "armor", human_dir / "starwear" / "helmet"), loc)
+        resistance_lookup = build_damage_resistance_lookup(records / "damage")
+        out = scan_armor_dirs((human_dir / "armor", human_dir / "starwear" / "helmet"), loc, resistance_lookup)
         logger.info(f"Finished FPS armor ({len(out)} entries)")
         _tick("Generated FPS armor descriptions")
         return out
 
     def _gen_ships() -> dict[str, str]:
-        spaceships_dir = records / "entities" / "spaceships"
-        out = scan_spaceships(spaceships_dir, controller_lookup, loc, armor_lookup)
+        vehicle_dirs = (records / "entities" / "spaceships", records / "entities" / "groundvehicles")
+        out = scan_spaceships(vehicle_dirs, controller_lookup, loc, armor_lookup, missing_flight_controllers)
         logger.info(f"Finished ships ({len(out)} entries)")
         _tick("Generated ship descriptions")
         return out
@@ -4514,13 +4587,14 @@ def main(
     # ── Write output ──────────────────────────────────────────────────────────
     logger.info("Writing output files…")
     _flush()
-    report_path = output_dir / "dataforge_compatibility_report.json"
     output_files = {
         file_name: "\n".join(f"{key}={value}" for key, value in sorted(outputs_by_key[enhancement_key].items()))
         for enhancement_key, file_name in ENHANCEMENT_OUTPUT_FILES.items()
         if _want(enhancement_key)
     }
-    output_files[report_path.name] = json.dumps({"tag_fallbacks": tag_fallbacks}, indent=2)
+    output_files[report_path.name] = json.dumps(
+        {"tag_fallbacks": tag_fallbacks, "missing_flight_controllers": missing_flight_controllers}, indent=2
+    )
     write_output_batch(output_dir, output_files)
     for enhancement_key, file_name in ENHANCEMENT_OUTPUT_FILES.items():
         if _want(enhancement_key):

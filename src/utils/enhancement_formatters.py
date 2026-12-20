@@ -832,14 +832,69 @@ def enhancements_ship_dataforge(
     return "\\n".join(lines)
 
 
-def enhancements_fps_armor(root: ET.Element) -> str:
+_ARMOR_RESISTANCE_TYPES = (
+    ("PhysicalResistance", "Physical"),
+    ("EnergyResistance", "Energy"),
+    ("DistortionResistance", "Distortion"),
+    ("ThermalResistance", "Thermal"),
+    ("BiochemicalResistance", "Biochemical"),
+    ("StunResistance", "Stun"),
+)
+
+
+def _reduction_percent(multiplier: str) -> str:
+    value = round((1 - float(multiplier)) * 100, 1)
+    return _fmt(value, "%", _compact_decimals(value))
+
+
+def _compact_decimals(value: float | str) -> int:
+    number = float(value)
+    if number.is_integer():
+        return 0
+    return 1 if round(number, 1) == number else 2
+
+
+def enhancements_fps_armor(root: ET.Element, resistance_root: ET.Element | None = None) -> str:
     lines: list[str] = []
+
+    if resistance_root is not None:
+        resistance_parts = []
+        for tag, label in _ARMOR_RESISTANCE_TYPES:
+            multiplier = _attr(resistance_root, tag, "Multiplier")
+            if multiplier is not None:
+                resistance_parts.append(f"{label} {_reduction_percent(multiplier)}")
+        impact = _attr(resistance_root, "impactForceResistance", "impactForceResistance")
+        if impact is not None:
+            resistance_parts.append(f"Impact {_reduction_percent(impact)}")
+        if resistance_parts:
+            lines.append("Damage Reduction: " + "  |  ".join(resistance_parts))
+
+    temperature = root.find(".//SCItemClothingParams/TemperatureResistance")
+    if temperature is not None:
+        low, high = temperature.get("MinResistance"), temperature.get("MaxResistance")
+        if low is not None and high is not None and (float(low) != 0 or float(high) != 0):
+            lines.append(
+                f"Temp. Rating: {_fmt(low, '', _compact_decimals(low))} / {_fmt(high, '', _compact_decimals(high))} °C"
+            )
+
+    radiation = root.find(".//SCItemClothingParams/RadiationResistance")
+    if radiation is not None:
+        capacity = radiation.get("MaximumRadiationCapacity")
+        scrub_rate = radiation.get("RadiationDissipationRate")
+        radiation_parts = []
+        if capacity is not None and float(capacity) != 0:
+            radiation_parts.append(f"Radiation Protection: {_fmt(capacity, ' REM', _compact_decimals(capacity))}")
+        if scrub_rate is not None and float(scrub_rate) != 0:
+            radiation_parts.append(f"Radiation Scrub Rate: {_fmt(scrub_rate, ' REM/s', _compact_decimals(scrub_rate))}")
+        if radiation_parts:
+            lines.append("  |  ".join(radiation_parts))
 
     for signature in root.iter():
         if _poly_type(signature) != "ItemSuitArmorSignatureParams":
             continue
         signature_type = signature.get("signatureType", "")
         signature_parts = []
+        has_nonzero = False
         for attribute, label in (
             ("signatureEmission", "Emission"),
             ("signatureReductionWeighted", "Weighted Reduction"),
@@ -849,7 +904,8 @@ def enhancements_fps_armor(root: ET.Element) -> str:
             if value is not None:
                 decimals = 0 if float(value).is_integer() else 1
                 signature_parts.append(f"{label}: {_fmt(value, '', decimals)}")
-        if signature_parts:
+                has_nonzero = has_nonzero or float(value) != 0
+        if signature_parts and has_nonzero:
             label = f"{signature_type} Signature" if signature_type else "Signature"
             lines.append(f"{label}: " + "  |  ".join(signature_parts))
 
