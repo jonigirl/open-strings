@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
+from dataclasses import dataclass, fields
 
 from src.utils.dataforge_xml import attr as _attr
 from src.utils.dataforge_xml import find as _find
@@ -11,6 +13,63 @@ from src.utils.dataforge_xml import poly_type as _poly_type
 from src.utils.formatting import OVERHEAT_PLACEHOLDER as _OVERHEAT_PLACEHOLDER
 from src.utils.formatting import fmt as _fmt
 from src.utils.stat_line_builder import StatLineBuilder
+
+
+@dataclass(frozen=True)
+class CountRange:
+    """Possible spawn count; ``open_ended`` marks respawning groups."""
+
+    minimum: int = 0
+    maximum: int = 0
+    open_ended: bool = False
+
+    def __add__(self, other: CountRange) -> CountRange:
+        return CountRange(
+            self.minimum + other.minimum,
+            self.maximum + other.maximum,
+            self.open_ended or other.open_ended,
+        )
+
+    @classmethod
+    def spanning(cls, ranges: Iterable[CountRange]) -> CountRange:
+        """Combine alternatives: lowest minimum to highest maximum."""
+        ranges = list(ranges)
+        if not ranges:
+            return cls()
+        return cls(
+            min(r.minimum for r in ranges),
+            max(r.maximum for r in ranges),
+            any(r.open_ended for r in ranges),
+        )
+
+    def __str__(self) -> str:
+        text = str(self.maximum) if self.minimum == self.maximum else f"{self.minimum}-{self.maximum}"
+        return f"{text}+" if self.open_ended else text
+
+
+@dataclass(frozen=True)
+class SpawnCounts:
+    hostile_ships: CountRange = CountRange()
+    hostile_npcs: CountRange = CountRange()
+    non_hostile_ships: CountRange = CountRange()
+    non_hostile_npcs: CountRange = CountRange()
+
+    def __add__(self, other: SpawnCounts) -> SpawnCounts:
+        return SpawnCounts(*(getattr(self, f.name) + getattr(other, f.name) for f in fields(self)))
+
+    @classmethod
+    def spanning(cls, counts: Iterable[SpawnCounts]) -> SpawnCounts:
+        counts = list(counts)
+        return cls(*(CountRange.spanning(getattr(c, f.name) for c in counts) for f in fields(cls)))
+
+    def lines(self) -> list[str]:
+        labelled = (
+            ("Hostile ships", self.hostile_ships),
+            ("Hostile NPCs", self.hostile_npcs),
+            ("Non-hostile ships", self.non_hostile_ships),
+            ("Non-hostile NPCs", self.non_hostile_npcs),
+        )
+        return [f"<EM4>{label}:</EM4> {count}" for label, count in labelled if count.maximum > 0]
 
 
 # Hook points that are supplied by scripts/generate_enhancements_ini.py.
@@ -39,8 +98,8 @@ def _extract_mission_reputation_track(root: ET.Element) -> str | None:
     return None
 
 
-def _extract_spawn_counts(element: ET.Element) -> tuple[int, int, int]:
-    return (0, 0, 0)
+def _extract_spawn_counts(element: ET.Element) -> SpawnCounts:
+    return SpawnCounts()
 
 
 def _extract_turret_info(root: ET.Element) -> str | None:
@@ -535,11 +594,7 @@ def enhancements_mission(root: ET.Element, reputation_lookup: dict[str, int] | N
         if total_rep_xp > 0:
             lines.append(f"<EM4>Reputation XP:</EM4> +{total_rep_xp:,}")
 
-        _, num_enemies, num_not_enemies = _extract_spawn_counts(root)
-        if num_enemies > 0:
-            lines.append(f"<EM4>Enemies:</EM4> {num_enemies}")
-        if num_not_enemies > 0:
-            lines.append(f"<EM4>Non-hostiles:</EM4> {num_not_enemies}")
+        lines.extend(_extract_spawn_counts(root).lines())
 
         turret_info = _extract_turret_info(root)
         if turret_info:

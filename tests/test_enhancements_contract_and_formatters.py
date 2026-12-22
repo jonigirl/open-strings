@@ -674,7 +674,7 @@ def test_mission_formatter_outputs_core_blocks(gen_module):
           <SpawnDescription_ShipGroup Name="enemy wave">
             <SpawnDescription_Ship concurrentAmount="2" />
           </SpawnDescription_ShipGroup>
-          <SpawnDescription_NPC_Group Name="soldier x 3" />
+          <SpawnDescription_NPC_Group Name="enemy soldier x 3" />
           <SpawnDescription_ShipGroup Name="Turrets">
             <SpawnDescription_Ship concurrentAmount="2" />
           </SpawnDescription_ShipGroup>
@@ -686,7 +686,8 @@ def test_mission_formatter_outputs_core_blocks(gen_module):
     assert "Mission Type:" in out
     assert "Difficulty (1-7):" in out
     assert "Reputation XP:" in out
-    assert "Enemies:" in out
+    assert "Hostile ships:</EM4> 2" in out
+    assert "Hostile NPCs:</EM4> 3" in out
     assert "Turrets:" in out
 
 

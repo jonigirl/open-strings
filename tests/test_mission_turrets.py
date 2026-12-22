@@ -130,8 +130,8 @@ def test_override_only_without_spawn_count(gen_module):
 
 # ── Interaction with _extract_spawn_counts ────────────────────────────────────
 def test_turrets_excluded_from_enemy_count(gen_module):
-    """Turret ship-groups should NOT inflate the Enemies tally; otherwise the
-    MISSION DETAILS block would double-count them (once as Enemies, once as Turrets)."""
+    """Turret ship-groups should NOT inflate the hostile ship tally; otherwise the
+    MISSION DETAILS block would double-count them (once as hostile ships, once as Turrets)."""
     root = _make_root(
         "<spawnDescriptions>"
         '<SpawnDescription_ShipGroup Name="Hostiles">'
@@ -142,6 +142,6 @@ def test_turrets_excluded_from_enemy_count(gen_module):
         "</SpawnDescription_ShipGroup>"
         "</spawnDescriptions>"
     )
-    _, num_enemies, _ = gen_module._extract_spawn_counts(root)
-    assert num_enemies == 4  # turrets NOT counted here
+    counts = gen_module._extract_spawn_counts(root)
+    assert counts.hostile_ships == gen_module.CountRange(4, 4)  # turrets NOT counted here
     assert gen_module._extract_turret_info(root) == "3 (hostile)"

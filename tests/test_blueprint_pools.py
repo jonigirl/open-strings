@@ -164,7 +164,7 @@ def test_temporary_blueprints_are_not_permanent_rewards(gen_module, tmp_path, en
         blueprint_pools={"temporary-pool": ["Example Item"]} if pool_known else {},
         temporary_blueprints=temporary,
     )
-    assert not missions["example_title"][0][8]
+    assert not missions["example_title"][0][7]
     assert not permanent
     assert not chances
     if enabled == "1" and pool_known:

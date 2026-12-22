@@ -197,13 +197,15 @@ class TestMissionDescStructure:
                     stats_section = value[value.index(marker) :]
                     break
             # At least one recognizable line: stats (Reputation XP, Tier XP),
-            # flags (Mission Type), or encounter data (Enemies, Non-hostiles)
+            # flags (Mission Type), or encounter data (Enemies/Non-hostiles or
+            # Hostile/Non-hostile ships and NPCs)
             has_content = (
                 "Reputation XP" in stats_section
                 or "Tier" in stats_section
                 or "Mission Type:" in stats_section
                 or "Enemies" in stats_section
-                or "Non-hostiles" in stats_section
+                or "Non-hostile" in stats_section
+                or "Hostile" in stats_section
             )
             assert has_content, f"Stats block in {key} has no recognizable content"
         assert stats_count > 0, "No desc entries contain stats blocks"

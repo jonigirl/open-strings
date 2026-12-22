@@ -42,6 +42,7 @@ from src.utils.dataforge_xml import is_record_type as _is_record_type
 from src.utils.dataforge_xml import poly_type as _poly_type
 from src.utils.dataforge_xml import record_class_name as _record_class_name
 from src.utils.dataforge_xml import record_stem as _record_stem
+from src.utils.enhancement_formatters import CountRange, SpawnCounts
 from src.utils.file_utils import atomic_write_text
 from src.utils.formatting import NULL_UUID
 from src.utils.formatting import fmt as _fmt
@@ -934,6 +935,7 @@ def _mission_property_branches(
     handler: ET.Element,
     contract: ET.Element,
     description_key: str,
+    template_properties: dict[str, dict[str, ET.Element]] | None = None,
 ) -> list[tuple[str, str, tuple[ET.Element, ...]]]:
     def direct_properties(element: ET.Element) -> list[ET.Element]:
         properties: list[ET.Element] = []
@@ -962,6 +964,9 @@ def _mission_property_branches(
         effective_description = _contract_description_override(element) or inherited_description
         properties = inherited.copy()
         properties.update({prop.get("missionVariableName", ""): prop for prop in direct_properties(element)})
+        # Template properties are the lowest-precedence base: they only fill names the chain left unset.
+        for name, prop in (template_properties or {}).get(element.get("template", ""), {}).items():
+            properties.setdefault(name, prop)
         subcontracts = element.findall("./subContracts/SubContract")
         if subcontracts:
             for subcontract in subcontracts:
@@ -1017,15 +1022,8 @@ def _mission_spawn_group_lines(properties: tuple[ET.Element, ...], tag_names: di
             if not group_name:
                 continue
 
-            ship_counts = []
             candidate_filters: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
             for ship in group.findall(".//SpawnDescription_Ship"):
-                try:
-                    count = int(ship.get("concurrentAmount", "0"))
-                except ValueError:
-                    count = 0
-                if count > 0:
-                    ship_counts.append(count)
                 positive_tags: set[str] = set()
                 positive_tag_container = ship.find("./tags")
                 if positive_tag_container is not None:
@@ -1053,8 +1051,10 @@ def _mission_spawn_group_lines(properties: tuple[ET.Element, ...], tag_names: di
                 except ValueError:
                     continue
 
-            minimum = explicit_ranges.get("min", min(ship_counts) if ship_counts else None)
-            maximum = explicit_ranges.get("max", max(ship_counts) if ship_counts else None)
+            group_range = _ship_group_range(group)
+            has_ships = group_range.maximum > 0
+            minimum = explicit_ranges.get("min", group_range.minimum if has_ships else None)
+            maximum = explicit_ranges.get("max", group_range.maximum if has_ships else None)
             if minimum is None and maximum is None:
                 continue
             if minimum is None:
@@ -1472,76 +1472,153 @@ def _extract_mission_xp(root: ET.Element, reputation_lookup: dict[str, int] | No
     return total_rep_xp
 
 
-def _extract_spawn_counts(element: ET.Element) -> tuple[int, int, int]:
-    """Extract wave count, enemy count, and non-enemy count from spawn descriptions.
+_SPAWN_HOSTILE_TOKENS = (
+    "hostile",
+    "enem",
+    "target",
+    "reinforcement",
+    "interdiction",
+    "wave",
+    "acepilot",
+    "bomber",
+    "pirate",
+    "bandit",
+    "boss",
+    "killship",
+    "eliminate",
+    "attacker",
+    "ambush",
+    "defendingships",
+    "supportships",
+    "scout",
+    "hijack",
+    "ambuscade",
+)
+_SPAWN_FRIENDLY_VARIABLE_TOKENS = (
+    "cargoship",
+    "recipient",
+    "escortship",
+    "attackedship",
+    "allied",
+    "friendly",
+    "salvage",
+    "decoy",
+    "fake",
+    "heist",
+    "civ",
+)
+_SPAWN_FRIENDLY_NAME_TOKENS = (*_SPAWN_FRIENDLY_VARIABLE_TOKENS, "shiptodefend", "escort", "hostage")
+_NPC_COMBAT_ROLE_PATTERN = re.compile(r"soldier|cqc|sniper|jugger|grunt|\btech", re.IGNORECASE)
 
-    Parses SpawnDescription_ShipGroup and SpawnDescription_NPC_Group elements
-    within the given XML element scope.
 
-    Returns:
-        (num_waves, num_enemies, num_not_enemies)
-    """
-    num_enemies = 0
-    num_not_enemies = 0
-    wave_groups = 0
+def _spawn_hostility(text: str, friendly_tokens: tuple[str, ...]) -> bool | None:
+    normalized = text.lower().replace("_", "").replace(" ", "")
+    if any(token in normalized for token in _SPAWN_HOSTILE_TOKENS):
+        return True
+    if any(token in normalized for token in friendly_tokens):
+        return False
+    return None
 
-    # Ship-based spawns (hostile)
-    for sg in element.findall(".//SpawnDescription_ShipGroup"):
-        name = sg.get("Name", "").lower()
-        ships = sg.findall(".//SpawnDescription_Ship")
-        total = sum(int(s.get("concurrentAmount", "0")) for s in ships)
-        if total <= 0:
+
+def _int_attr(element: ET.Element, name: str) -> int:
+    try:
+        return int(element.get(name, "0"))
+    except ValueError:
+        return 0
+
+
+def _ship_group_range(group: ET.Element) -> CountRange:
+    """Sum each ship slot; options within a ``SpawnDescription_ShipOptions`` slot are alternatives."""
+    slots: list[CountRange] = []
+
+    def visit(node: ET.Element) -> None:
+        for child in node:
+            if child.tag == "SpawnDescription_ShipOptions":
+                amounts = [_int_attr(ship, "concurrentAmount") for ship in child.iter("SpawnDescription_Ship")]
+                if amounts:
+                    slots.append(CountRange(min(amounts), max(amounts)))
+            elif child.tag == "SpawnDescription_Ship":
+                amount = _int_attr(child, "concurrentAmount")
+                slots.append(CountRange(amount, amount))
+            else:
+                visit(child)
+
+    visit(group)
+    return sum(slots, CountRange())
+
+
+def _npc_group_range(group: ET.Element) -> CountRange:
+    """Range across alternative NPC options; respawning options (``maxSpawns=-1``) are open-ended."""
+    option_ranges: list[CountRange] = []
+    for option in group.findall(".//SpawnDescription_NPCOption") or [group]:
+        settings = option.find(".//autoSpawnSettings")
+        if settings is None:
             continue
-        # Turret spawn-groups are reported separately by
-        # _extract_turret_info — skip them here so they don't double-count
-        # in the Enemies tally.
-        if "turret" in name:
-            continue
-        # Classify by group name
-        if any(kw in name for kw in ("target", "reinforcement", "enemy", "hostile", "pirate", "bandit")):
-            num_enemies += total
-            wave_groups += 1
-        elif any(kw in name for kw in ("escort", "friendly", "salvage", "defend", "protect")):
-            num_not_enemies += total
+        max_spawns = _int_attr(settings, "maxSpawns")
+        max_group = _int_attr(settings, "maxGroupSize")
+        if max_spawns == -1:
+            count = max(_int_attr(settings, "maxConcurrentSpawns"), max_group)
         else:
-            # Default: assume hostile if in a combat context
-            num_enemies += total
-            wave_groups += 1
+            count = max(max_spawns, max_group)
+        if count > 0:
+            option_ranges.append(CountRange(count, count, max_spawns == -1))
+    if option_ranges:
+        return CountRange.spanning(option_ranges)
+    match = re.search(r"x\s*(\d+)", group.get("Name", ""))
+    if match:
+        count = int(match.group(1))
+        return CountRange(count, count)
+    return CountRange()
 
-    # NPC-based spawns
-    for ng in element.findall(".//SpawnDescription_NPC_Group"):
-        name = ng.get("Name", "")
-        auto_settings = ng.findall(".//autoSpawnSettings")
-        total_npcs = 0
-        for auto in auto_settings:
-            max_spawns = auto.get("maxSpawns", "0")
-            if max_spawns != "-1":
-                total_npcs += max(int(max_spawns), 0)
+
+def _extract_spawn_counts(element: ET.Element) -> SpawnCounts:
+    """Count hostile and non-hostile ships and NPCs spawned within *element*.
+
+    Each group is classified by its enclosing MissionProperty's
+    ``missionVariableName`` first, then by the group name. NPC groups with an
+    allied marker are non-hostile; otherwise a combat role such as Soldier or
+    Sniper identifies an unlabelled group as hostile. Groups without a
+    hostility signal are excluded. Turret ship groups are reported separately by
+    ``_extract_turret_info``.
+    """
+    counts: dict[str, list[CountRange]] = {
+        "hostile_ships": [],
+        "hostile_npcs": [],
+        "non_hostile_ships": [],
+        "non_hostile_npcs": [],
+    }
+
+    def classify(group: ET.Element, variable: str) -> bool | None:
+        hostile = _spawn_hostility(variable, _SPAWN_FRIENDLY_VARIABLE_TOKENS)
+        if hostile is None:
+            hostile = _spawn_hostility(group.get("Name", ""), _SPAWN_FRIENDLY_NAME_TOKENS)
+        return hostile
+
+    def visit(node: ET.Element, variable: str) -> None:
+        if node.tag == "MissionProperty":
+            variable = node.get("missionVariableName", "")
+        if node.tag == "SpawnDescription_ShipGroup":
+            if "turret" in node.get("Name", "").lower():
+                return
+            hostile = classify(node, variable)
+            if hostile is not None:
+                counts["hostile_ships" if hostile else "non_hostile_ships"].append(_ship_group_range(node))
+            return
+        if node.tag == "SpawnDescription_NPC_Group":
+            if any(s.get("missionAlliedMarker") == "1" for s in node.iter("autoSpawnSettings")):
+                hostile = False
             else:
-                max_concurrent = auto.get("maxConcurrentSpawns", "0")
-                if max_concurrent != "-1":
-                    total_npcs += max(int(max_concurrent), 0)
+                hostile = classify(node, variable)
+            if hostile is None and _NPC_COMBAT_ROLE_PATTERN.search(node.get("Name", "")):
+                hostile = True
+            if hostile is not None:
+                counts["hostile_npcs" if hostile else "non_hostile_npcs"].append(_npc_group_range(node))
+            return
+        for child in node:
+            visit(child, variable)
 
-        if total_npcs <= 0:
-            # Try parsing count from name (e.g., "Soldier x 3")
-            m = re.search(r"x\s*(\d+)", name)
-            if m:
-                total_npcs = int(m.group(1))
-
-        if total_npcs > 0:
-            name_lower = name.lower()
-            if any(
-                kw in name_lower for kw in ("target", "soldier", "cqc", "sniper", "tech", "guard", "sentry", "captain")
-            ):
-                num_enemies += total_npcs
-                wave_groups += 1
-            elif any(kw in name_lower for kw in ("escort", "friendly", "civilian", "hostage")):
-                num_not_enemies += total_npcs
-            else:
-                num_enemies += total_npcs
-                wave_groups += 1
-
-    return wave_groups, num_enemies, num_not_enemies
+    visit(element, "")
+    return SpawnCounts(**{name: sum(ranges, CountRange()) for name, ranges in counts.items()})
 
 
 def _extract_turret_info(root: ET.Element) -> str | None:
@@ -1857,15 +1934,18 @@ def build_blueprint_pool_lookup(
     return pool_items, pool_names
 
 
-def _build_template_lookup(templates_dir: Path) -> dict[str, tuple[str, str]]:
-    """Build mapping of contract template UUID → (title_loc_key, desc_loc_key).
+def _build_template_lookup(
+    templates_dir: Path,
+) -> tuple[dict[str, tuple[str, str]], dict[str, dict[str, ET.Element]]]:
+    """Build mappings of contract template UUID → (title_loc_key, desc_loc_key) and → MissionProperties.
 
     Some contracts don't have inline ContractStringParam elements and instead
     inherit title/description from their template via LocID elements.
     """
     lookup: dict[str, tuple[str, str]] = {}
+    template_properties: dict[str, dict[str, ET.Element]] = {}
     if not templates_dir.exists():
-        return lookup
+        return lookup, template_properties
 
     for xml_file in templates_dir.rglob("*.xml"):
         try:
@@ -1873,6 +1953,9 @@ def _build_template_lookup(templates_dir: Path) -> dict[str, tuple[str, str]]:
             ref = root.get("__ref", "")
             if not ref:
                 continue
+            properties = {prop.get("missionVariableName", ""): prop for prop in root.iter("MissionProperty")}
+            if properties:
+                template_properties[ref] = properties
             title_key = ""
             desc_key = ""
             for lid in root.findall(".//LocID"):
@@ -1891,7 +1974,7 @@ def _build_template_lookup(templates_dir: Path) -> dict[str, tuple[str, str]]:
             continue
 
     logger.info(f"Contract template lookup: {len(lookup)} templates with titles")
-    return lookup
+    return lookup, template_properties
 
 
 def _variant_label_short(debug_name: str) -> str:
@@ -2052,7 +2135,7 @@ def scan_contract_generators(
     """Scan contract generator XMLs for mission variants with different systems.
 
     Returns tuple of:
-        - missions: dict mapping title_key → [(system_name, success_xp, failure_xp, desc_key, flags, num_enemies, num_not_enemies, difficulty, has_bp, bp_chance, bp_variant), ...]
+        - missions: dict mapping title_key → [(system_name, success_xp, failure_xp, desc_key, flags, spawn_counts, difficulty, has_bp, bp_chance, bp_variant), ...]
         - mission_blueprints: dict title_key → dict system_name → dict pool_label → list of craftable item display names.
           The pool_label dimension preserves rank-tier sub-grouping derived from the
           pool filename (e.g. Rank 0–1 / Rank 2–3 / Rank 4 from Shubin progression
@@ -2088,8 +2171,8 @@ def scan_contract_generators(
         records_dir,
         loc,
     )
-    # Variant tuple: (system_name, success_xp, failure_xp, desc_key, flags, num_enemies, num_not_enemies, difficulty, has_bp, bp_chance, bp_variant)
-    missions: dict[str, list[tuple[str, int, int, str, list[str], int, int, str, bool, float, str]]] = {}
+    # Variant tuple: (system_name, success_xp, failure_xp, desc_key, flags, spawn_counts, difficulty, has_bp, bp_chance, bp_variant)
+    missions: dict[str, list[tuple[str, int, int, str, list[str], SpawnCounts, str, bool, float, str]]] = {}
     # Per-system, per-pool-label item lists. The extra label dimension keeps
     # items from different rank-tier pools separate inside one system so the
     # renderer can label each tier (e.g. "[Stanton, Rank 0-1]").
@@ -2099,7 +2182,7 @@ def scan_contract_generators(
 
     # Build template lookup for contracts that inherit title/desc from templates
     templates_dir = contractgen_dir.parent / "contracttemplates"
-    template_lookup = _build_template_lookup(templates_dir)
+    template_lookup, template_properties = _build_template_lookup(templates_dir)
 
     known_systems = {"Stanton", "Pyro", "Nyx", "Desert", "ArcCorp", "Crusader"}
     # Intra-system region markers used by Headhunters / CFP / etc.
@@ -2165,9 +2248,6 @@ def scan_contract_generators(
                     has_chain_prereqs = len(handler.findall(".//ContractPrerequisite_CompletedContractTags")) > 0
                     if has_chain_prereqs:
                         handler_flags.append("Chain")
-
-                    # Extract handler-level spawn counts (shared across contracts)
-                    _, handler_enemies, handler_not_enemies = _extract_spawn_counts(handler)
 
                     contracts = handler.findall(contract_xpath)
 
@@ -2286,17 +2366,19 @@ def scan_contract_generators(
                                         )
                                         if requirement not in nested_requirements:
                                             nested_requirements.append(requirement)
+                            property_branches = _mission_property_branches(handler, contract, desc_key)
+                            spawn_property_branches = _mission_property_branches(
+                                handler, contract, desc_key, template_properties
+                            )
                             if desc_key and (mission_combat_encounters is not None or mission_destinations is not None):
-                                for variant_desc_key, branch_label, properties in _mission_property_branches(
-                                    handler,
-                                    contract,
-                                    desc_key,
+                                for (variant_desc_key, branch_label, properties), (_, _, spawn_properties) in zip(
+                                    property_branches, spawn_property_branches, strict=True
                                 ):
                                     if not variant_desc_key:
                                         continue
                                     target_desc_keys = dict.fromkeys((desc_key, variant_desc_key))
                                     if mission_combat_encounters is not None:
-                                        encounter_lines = _mission_spawn_group_lines(properties, tag_names)
+                                        encounter_lines = _mission_spawn_group_lines(spawn_properties, tag_names)
                                         if encounter_lines:
                                             for target_desc_key in target_desc_keys:
                                                 mission_combat_encounters.setdefault(target_desc_key, []).append(
@@ -2474,10 +2556,12 @@ def scan_contract_generators(
                                 if "Starter" not in contract_flags:
                                     contract_flags.append("Starter")
 
-                            # Extract per-contract spawn counts (fallback to handler-level)
-                            _, contract_enemies, contract_not_enemies = _extract_spawn_counts(contract)
-                            enemies = contract_enemies or handler_enemies
-                            not_enemies = contract_not_enemies or handler_not_enemies
+                            # Count spawns from each branch's effective properties so
+                            # sibling contracts in the same handler don't leak in.
+                            spawn_counts = SpawnCounts.spanning(
+                                sum((_extract_spawn_counts(prop) for prop in properties), SpawnCounts())
+                                for _, _, properties in spawn_property_branches
+                            )
 
                             # Extract per-contract difficulty
                             contract_difficulty = _extract_difficulty(contract)
@@ -2492,8 +2576,7 @@ def scan_contract_generators(
                                     failure_xp,
                                     desc_key,
                                     contract_flags,
-                                    enemies,
-                                    not_enemies,
+                                    spawn_counts,
                                     contract_difficulty,
                                     contract_has_bp,
                                     contract_bp_chance,
@@ -4126,7 +4209,7 @@ def main(
 
             # Collect unique (success_xp, failure_xp) tiers, preserving order
             seen_tiers: list[tuple[int, int]] = []
-            for _, sxp, fxp, _, _, _, _, _, _, _, _ in variants:
+            for _, sxp, fxp, _, _, _, _, _, _, _ in variants:
                 tier = (sxp, fxp)
                 if tier not in seen_tiers:
                     seen_tiers.append(tier)
@@ -4145,7 +4228,7 @@ def main(
             # (legal_desc_001: 1 no-BP variant, legal_boss_desc_001: 1 BP
             # variant — 50% no-BP bucket, not a majority, so tagged).
             has_blueprints = title_key in mission_blueprints
-            _bp_variants = [v[8] for v in variants]  # v[8] = contract_has_bp
+            _bp_variants = [v[7] for v in variants]  # v[7] = contract_has_bp
             _all_have_bp = has_blueprints and all(_bp_variants)
 
             desc_bucket_has_bp: dict[str, bool] = {}
@@ -4154,7 +4237,7 @@ def main(
                 dk = v[3]
                 if not dk:
                     continue
-                desc_bucket_has_bp[dk] = desc_bucket_has_bp.get(dk, False) or v[8]
+                desc_bucket_has_bp[dk] = desc_bucket_has_bp.get(dk, False) or v[7]
                 desc_bucket_count[dk] = desc_bucket_count.get(dk, 0) + 1
             _total_bucketed = sum(desc_bucket_count.values())
             _any_variant_has_bp = any(_bp_variants)
@@ -4199,20 +4282,18 @@ def main(
                 base_desc = loc[desc_key]
 
                 all_flags: list[str] = []
-                max_enemies = 0
-                max_not_enemies = 0
+                all_spawn_counts: list[SpawnCounts] = []
                 all_difficulties: list[str] = []
                 bp_variant_names: list[str] = []
                 all_variants_have_bp = True
                 any_variant_has_bp = False
                 variant_bp_chance = 0.0
                 desc_seen_tiers: list[tuple[int, int]] = []
-                for _, vsxp, vfxp, _, vflags, venemies, vnot, vdiff, vhas_bp, vbp_chance, vbp_variant in desc_variants:
+                for _, vsxp, vfxp, _, vflags, vspawn_counts, vdiff, vhas_bp, vbp_chance, vbp_variant in desc_variants:
                     for f in vflags:
                         if f not in all_flags:
                             all_flags.append(f)
-                    max_enemies = max(max_enemies, venemies)
-                    max_not_enemies = max(max_not_enemies, vnot)
+                    all_spawn_counts.append(vspawn_counts)
                     if vdiff and vdiff not in all_difficulties:
                         all_difficulties.append(vdiff)
                     if vhas_bp:
@@ -4233,10 +4314,7 @@ def main(
 
                 if all_difficulties:
                     details_lines.append(f"<EM4>Difficulty (1-7):</EM4> {all_difficulties[0]}")
-                if max_enemies > 0:
-                    details_lines.append(f"<EM4>Enemies:</EM4> {max_enemies}")
-                if max_not_enemies > 0:
-                    details_lines.append(f"<EM4>Non-hostiles:</EM4> {max_not_enemies}")
+                details_lines.extend(SpawnCounts.spanning(all_spawn_counts).lines())
 
                 nonzero_tiers = [(s, f) for s, f in desc_seen_tiers if s > 0]
                 if len(nonzero_tiers) == 1:
@@ -4273,7 +4351,7 @@ def main(
                     # represented among THIS desc_key's variants (a title may
                     # have a wider per-system pool set than any one desc does).
                     pools_by_system = mission_blueprints.get(title_key, {})
-                    desc_systems = {v[0] for v in desc_variants if v[8]}  # v[0]=system, v[8]=has_bp
+                    desc_systems = {v[0] for v in desc_variants if v[7]}  # v[0]=system, v[7]=has_bp
                     desc_pools = {s: by_label for s, by_label in pools_by_system.items() if s in desc_systems}
                     if not desc_pools:
                         # Fallback: no intersection (defensive — shouldn't
