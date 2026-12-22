@@ -110,10 +110,10 @@ uv run pytest tests/ --tb=short
 
 ## Manual Testing Workflow
 
-### Local 1.6.0 Build Smoke Test
+### Local 1.6.1 Build Smoke Test
 
 1. Launch `dist/OpenStrings/OpenStrings.exe` or install
-   `dist/OpenStrings-1.6.0-Setup.exe`; confirm version 1.6.0. Local smoke builds may be unsigned or self-signed and are not release artifacts.
+   `dist/OpenStrings-1.6.1-Setup.exe`; confirm version 1.6.1. Local smoke builds may be unsigned or self-signed and are not release artifacts.
 2. Open the Log tab and pop it out before starting generation. Select PTU in Config,
    confirm the installed game path, and run Generate Enhancements. The first run
    after updating regenerates enhancements; allow several minutes after any required
@@ -141,6 +141,12 @@ uv run pytest tests/ --tb=short
    availability, combat encounter summaries, and possible destination pools. Confirm
    completed-contract prerequisite lists are absent after regeneration. Treat pool
    contents as candidates, not guaranteed spawns or routes.
+   With a compatible LIVE 1.6.0 DataForge cache, confirm mission enhancements
+   regenerate without re-extraction. On representative ship, ground, and hauling
+   contracts, check that the old `Enemies` line is gone, classified hostile ships
+   and NPCs appear separately, and cargo or recipient ships are not listed as
+   hostile. Check ranges and the `+` suffix where the records define alternatives
+   or respawns; these are estimates, not guaranteed in-game totals.
 7. Disable a category and regenerate. Confirm it does not force a full rebuild,
    then re-enable it and confirm current output returns with saved overrides intact.
 8. Start a tool download from Config and press Esc or Cancel. The dialog shows
@@ -542,6 +548,6 @@ uv run --locked --resolution lowest-direct python -m pytest tests/ -p no:xdist -
 
 ---
 
-**Last Updated**: 2026-12-20
-**For Version**: 1.6.0
+**Last Updated**: 2026-12-22
+**For Version**: 1.6.1
 ````

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-22
+
+### Fixed
+
+- Mission details list estimated hostile ship and NPC counts separately. They show
+  ranges for configured alternatives and `+` for respawning groups, include
+  spawns from shared mission templates, and no longer count cargo or recipient
+  ships as enemies or borrow spawns from other contracts. Unclassified groups are
+  omitted. These are configuration estimates, not guaranteed in-game totals.
+- Existing mission enhancements are regenerated from a compatible DataForge
+  cache; no new extraction is required for this fix.
+
 ## [1.6.0] - 2026-12-20
 
 ### Added
@@ -380,6 +392,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Check for Updates feature
 - Test suite with CI coverage enforcement
 
+[1.6.1]: https://github.com/jonigirl/open-strings/compare/v1.6.0...v1.6.1
 [1.3.9]: https://github.com/jonigirl/open-strings/compare/v1.3.0...v1.3.9
 [1.3.1]: https://github.com/jonigirl/open-strings/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/jonigirl/open-strings/releases/tag/v1.3.0
