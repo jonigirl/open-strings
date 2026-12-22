@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import logging
 import math
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from dataclasses import dataclass, fields
+from decimal import Decimal, InvalidOperation
 
 from src.utils.dataforge_xml import attr as _attr
 from src.utils.dataforge_xml import find as _find
@@ -13,6 +15,8 @@ from src.utils.dataforge_xml import poly_type as _poly_type
 from src.utils.formatting import OVERHEAT_PLACEHOLDER as _OVERHEAT_PLACEHOLDER
 from src.utils.formatting import fmt as _fmt
 from src.utils.stat_line_builder import StatLineBuilder
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -118,6 +122,10 @@ def _fire_rates_by_mode(root: ET.Element, loc: dict[str, str] | None = None) -> 
     return []
 
 
+def _weapon_heat_lines(root: ET.Element, loc: dict[str, str] | None = None) -> list[str]:
+    return []
+
+
 def _loadout_summary(root: ET.Element) -> tuple[str, str]:
     return ("", "")
 
@@ -140,6 +148,7 @@ def enhancements_shield(root: ET.Element) -> str:
     ir_sig = _attr(root, "IRSignature", "nominalSignature")
 
     resist_entries = list(el.findall("ShieldResistance/SShieldResistance"))
+    absorption_entries = list(el.findall("ShieldAbsorption/SShieldAbsorption"))
 
     def _resist_pct(idx: int) -> str | None:
         if idx >= len(resist_entries):
@@ -154,6 +163,23 @@ def enhancements_shield(root: ET.Element) -> str:
             return None
         lo, hi = (mn, mx) if mn <= mx else (mx, mn)
         return f"{lo:+.0f}% - {hi:+.0f}%"
+
+    def _physical_absorption_pct() -> str | None:
+        if not absorption_entries:
+            return None
+        try:
+            minimum = absorption_entries[0].get("Min")
+            maximum = absorption_entries[0].get("Max")
+            if minimum is None or maximum is None:
+                return None
+            mn = float(minimum) * 100
+            mx = float(maximum) * 100
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(mn) or not math.isfinite(mx):
+            return None
+        lo, hi = (mn, mx) if mn <= mx else (mx, mn)
+        return f"{lo:.0f}% - {hi:.0f}%"
 
     builder = StatLineBuilder()
 
@@ -180,6 +206,10 @@ def enhancements_shield(root: ET.Element) -> str:
         if energy_resist:
             parts.append(f"Energy: {energy_resist}")
         builder.lines.append("Resist:  " + "  |  ".join(parts))
+
+    physical_absorption = _physical_absorption_pct()
+    if physical_absorption:
+        builder.lines.append(f"Physical Absorption: {physical_absorption}")
 
     # Signatures
     if em_sig is not None or ir_sig is not None:
@@ -734,6 +764,7 @@ def enhancements_weapon(
             lines.append(f"Fire Rate: {_fmt(fr, ' RPM')}")
     if modes:
         lines.append(f"Fire Modes: {' / '.join(modes)}")
+    lines.extend(_weapon_heat_lines(root, loc))
 
     if total_dmg is not None and total_dmg > 0:
         type_str = ""
@@ -909,8 +940,29 @@ def _compact_decimals(value: float | str) -> int:
     return 1 if round(number, 1) == number else 2
 
 
+def enhancements_inventory_occupancy(root: ET.Element) -> str:
+    unit = root.find(".//inventoryOccupancyVolume/SMicroCargoUnit")
+    raw_value = unit.get("microSCU") if unit is not None else None
+    if raw_value is None:
+        return ""
+    try:
+        value = Decimal(raw_value)
+    except InvalidOperation:
+        logger.warning("Invalid inventory occupancy microSCU value: %r", raw_value)
+        return ""
+    if not value.is_finite():
+        logger.warning("Invalid inventory occupancy microSCU value: %r", raw_value)
+        return ""
+    if value <= 0:
+        return ""
+    return f"Inventory Space: {format(value.normalize(), ',f')} microSCU"
+
+
 def enhancements_fps_armor(root: ET.Element, resistance_root: ET.Element | None = None) -> str:
     lines: list[str] = []
+
+    if occupancy := enhancements_inventory_occupancy(root):
+        lines.append(occupancy)
 
     if resistance_root is not None:
         resistance_parts = []

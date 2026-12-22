@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Armor and FPS magazine descriptions show inventory occupancy when the game
+  data provides an unambiguous value.
+- FPS weapon descriptions include heat buildup, cooling, alternate-shot heat
+  costs, and heat-triggered fire behavior when available in game data.
+- Nyx career-board missions inherit handler-level title and description keys and
+  use their explicit system assignment in generated mission details.
+- Shield generator descriptions show the configured physical damage absorption
+  range when available.
+
 ## [1.6.1] - 2026-12-22
 
 ### Fixed

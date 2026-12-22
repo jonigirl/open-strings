@@ -1349,6 +1349,14 @@ def _mode_label(mode: ET.Element, loc: dict | None) -> str:
     if "DynamicCondition" in mode.tag:
         default_action = mode.find("defaultWeaponAction")
         if default_action is not None:
+            action = next((el for el in default_action.iter() if "WeaponActionFire" in el.tag), None)
+            if action is not None:
+                label = _fire_mode_label(action, loc)
+                spin_up = _positive_float(action.get("spinUpTime"))
+                if label and spin_up > 0:
+                    return f"{label} ({spin_up:g} s spin-up)"
+                if label:
+                    return label
             mode = default_action
     for el in mode.iter():
         if el is mode or "WeaponAction" in el.tag:
@@ -1372,6 +1380,100 @@ def _fire_rates_by_mode(root: ET.Element, loc: dict | None = None) -> list[tuple
             if rate > 0 and entry not in rates:
                 rates.append(entry)
     return rates
+
+
+def _weapon_heat_lines(root: ET.Element, loc: dict | None = None) -> list[str]:
+    heat = root.find(".//SWeaponSimplifiedHeatParams")
+    if heat is None:
+        return []
+
+    parts = []
+    shot_heat = []
+    alternate_heat_costs = []
+    conditional_heat_lines = []
+    overheat = heat.get("overheatTemperature")
+    cooling = heat.get("coolingPerSecond")
+    cooling_delay = heat.get("timeTillCoolingStarts")
+
+    for fire_actions in root.iter("fireActions"):
+        for mode in fire_actions:
+            if "DynamicCondition" in mode.tag:
+                default_action = mode.find("defaultWeaponAction")
+                actions = (
+                    [el for el in default_action.iter() if "WeaponActionFire" in el.tag]
+                    if default_action is not None
+                    else []
+                )
+                conditionals = mode.findall("./conditionalWeaponActions/SConditionalWeaponAction")
+            else:
+                actions = [el for el in mode.iter() if "WeaponActionFire" in el.tag]
+                conditionals = []
+
+            for action in actions:
+                label = _fire_mode_label(action, loc) or "Fire mode"
+                heat_per_shot = _positive_float(action.get("heatPerShot"))
+                if heat_per_shot > 0:
+                    heat_text = _fmt(heat_per_shot, "", 1).removesuffix(".0")
+                    detail = f"{label} {heat_text}/shot"
+                    if detail not in shot_heat:
+                        shot_heat.append(detail)
+
+                launcher = action.find(".//SProjectileLauncher")
+                heat_cost = _positive_float(launcher.get("heatCost") if launcher is not None else None)
+                if heat_cost > 0:
+                    detail = f"{label} {_fmt(heat_cost)}/shot"
+                    if detail not in alternate_heat_costs:
+                        alternate_heat_costs.append(detail)
+
+            for conditional in conditionals:
+                comparer = conditional.find("./condition/SWeaponConditionHeatLevel/comparer")
+                conditional_action: ET.Element | None = None
+                for el in conditional.iter():
+                    if "WeaponActionFire" in el.tag:
+                        conditional_action = el
+                        break
+                if comparer is None or conditional_action is None:
+                    continue
+                operators = {
+                    "Greater": ">",
+                    "GreaterEqual": ">=",
+                    "Less": "<",
+                    "LessEqual": "<=",
+                    "Equal": "=",
+                }
+                operator = operators.get(comparer.get("mode") or "")
+                threshold = comparer.get("value")
+                if operator is None or threshold is None:
+                    continue
+
+                try:
+                    rate = float(conditional_action.get("fireRate", "0"))
+                    threshold_value = float(threshold)
+                except ValueError:
+                    continue
+                launcher = conditional_action.find(".//SProjectileLauncher")
+                heat_cost = _positive_float(launcher.get("heatCost") if launcher is not None else None)
+                detail = f"Heat-gated fire: {_fmt(rate)} RPM when heat level {operator} {threshold_value:g}"
+                if heat_cost > 0:
+                    detail += f"; {_fmt(heat_cost)} heat/shot"
+                if detail not in conditional_heat_lines:
+                    conditional_heat_lines.append(detail)
+
+    if shot_heat:
+        parts.append(" / ".join(shot_heat))
+    if overheat is not None:
+        parts.append(f"Overheat: {_fmt(overheat)}")
+    if cooling is not None:
+        detail = f"Cooling: {_fmt(cooling)}/s"
+        if cooling_delay is not None:
+            detail += f" after {_fmt(cooling_delay, 's', 1)}"
+        parts.append(detail)
+
+    lines = ["Heat: " + "  |  ".join(parts)] if parts else []
+    if alternate_heat_costs:
+        lines.append("Heat Cost: " + " / ".join(alternate_heat_costs))
+    lines.extend(conditional_heat_lines)
+    return lines
 
 
 _DAMAGE_TYPES = (
@@ -1977,6 +2079,9 @@ def _build_template_lookup(
     return lookup, template_properties
 
 
+_KNOWN_MISSION_SYSTEMS = frozenset({"Stanton", "Pyro", "Nyx", "Desert", "ArcCorp", "Crusader"})
+
+
 def _variant_label_short(debug_name: str) -> str:
     """Extract a short, human-readable variant label from a contract debugName.
 
@@ -2184,7 +2289,7 @@ def scan_contract_generators(
     templates_dir = contractgen_dir.parent / "contracttemplates"
     template_lookup, template_properties = _build_template_lookup(templates_dir)
 
-    known_systems = {"Stanton", "Pyro", "Nyx", "Desert", "ArcCorp", "Crusader"}
+    known_systems = _KNOWN_MISSION_SYSTEMS
     # Intra-system region markers used by Headhunters / CFP / etc.
     # to partition contracts within a single system (different pools
     # per region). Matches ``RegionA``, ``RegionB1``, etc.
@@ -2214,6 +2319,26 @@ def scan_contract_generators(
         if sys_token is None:
             return fallback
         return f"{sys_token} {region_token}" if region_token else sys_token
+
+    def _contract_system(handler: ET.Element, contract: ET.Element) -> str | None:
+        systems: set[str] = set()
+        property_paths = (
+            (handler, "./contractParams/propertyOverrides/MissionProperty"),
+            (contract, "./paramOverrides/propertyOverrides/MissionProperty"),
+        )
+        for owner, property_path in property_paths:
+            for prop in owner.findall(property_path):
+                if prop.get("extendedTextToken") != "System" and prop.get("missionVariableName") != "System":
+                    continue
+                values = [
+                    option.get("value", "").strip()
+                    for option in prop.findall(".//MissionPropertyValueOption_StringHash")
+                ]
+                values.extend(
+                    value.get("value", "").strip() for value in prop.findall(".//MissionPropertyValue_StringHash")
+                )
+                systems.update(value for value in values if value in known_systems)
+        return next(iter(systems)) if len(systems) == 1 else None
 
     try:
         for xml_file in contractgen_dir.rglob("*.xml"):
@@ -2259,7 +2384,9 @@ def scan_contract_generators(
                             # Pyro Intro siblings) and the handler name carries
                             # rank info, not region.
                             contract_name = contract.get("debugName", "")
-                            system_name = _extract_system(contract_name, handler_system_name)
+                            system_name = _contract_system(handler, contract) or _extract_system(
+                                contract_name, handler_system_name
+                            )
                             # Extract title and description keys
                             title_param = contract.find(".//ContractStringParam[@param='Title']")
                             desc_param = contract.find(".//ContractStringParam[@param='Description']")
@@ -2271,6 +2398,28 @@ def scan_contract_generators(
                                 title_key = title_param.get("value", "").lstrip("@")
                             if desc_param is not None:
                                 desc_key = desc_param.get("value", "").lstrip("@")
+
+                            handler_string_params = handler.findall(
+                                "./contractParams/stringParamOverrides/ContractStringParam"
+                            )
+                            if not title_key:
+                                title_key = next(
+                                    (
+                                        param.get("value", "").lstrip("@")
+                                        for param in handler_string_params
+                                        if param.get("param") == "Title"
+                                    ),
+                                    "",
+                                )
+                            if not desc_key:
+                                desc_key = next(
+                                    (
+                                        param.get("value", "").lstrip("@")
+                                        for param in handler_string_params
+                                        if param.get("param") == "Description"
+                                    ),
+                                    "",
+                                )
 
                             # Resolve either key from the contract template when
                             # the inline ContractStringParam is missing. The
@@ -2924,6 +3073,7 @@ _enh_formatters._extract_turret_info = _extract_turret_info
 _enh_formatters._fire_rate = _fire_rate
 _enh_formatters._fire_modes = _fire_modes
 _enh_formatters._fire_rates_by_mode = _fire_rates_by_mode
+_enh_formatters._weapon_heat_lines = _weapon_heat_lines
 _enh_formatters._poly_type = _poly_type
 
 enhancements_fps_attachment = _enh_formatters.enhancements_fps_attachment
@@ -3560,6 +3710,29 @@ def scan_armor_dirs(
     return out
 
 
+def scan_inventory_occupancy_dir(entity_dir: Path, loc: dict[str, str]) -> dict[str, str]:
+    """Add inventory occupancy for descriptions whose records agree on volume."""
+    blocks_by_key: dict[str, set[str]] = {}
+    for xml_file in entity_dir.rglob("*.xml"):
+        try:
+            root = ET.parse(xml_file).getroot()
+        except ET.ParseError:
+            continue
+        key = _loc_key(root)
+        if key and key in loc:
+            block = _enh_formatters.enhancements_inventory_occupancy(root)
+            if block:
+                blocks_by_key.setdefault(key, set()).add(block)
+
+    out: dict[str, str] = {}
+    for key, blocks in blocks_by_key.items():
+        if len(blocks) > 1:
+            logger.info(f"Inventory occupancy: omitted shared description with conflicting volumes: {key}")
+            continue
+        out[key] = append_enhancements(loc[key], next(iter(blocks)))
+    return out
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 
@@ -3988,6 +4161,12 @@ def main(
                 lambda root: enhancements_weapon(root, fps_ammo, loc, mag_lookup),
                 loc=loc,
             )
+        magazine_dir = records / "entities" / "scitem" / "weapons" / "magazines"
+        magazine_out = scan_inventory_occupancy_dir(magazine_dir, loc)
+        for key in sorted(out.keys() & magazine_out.keys()):
+            logger.warning(f"FPS weapon and magazine share description key {key}; keeping the weapon enhancement")
+            magazine_out.pop(key)
+        out.update(magazine_out)
         logger.info(f"Finished FPS weapons ({len(out)} entries)")
         _tick("Generated FPS weapon descriptions")
         return out
@@ -4310,6 +4489,15 @@ def main(
 
                 details_lines = []
                 details_lines.append(f"<EM4>Mission Type:</EM4> {', '.join(all_flags) if all_flags else 'Standard'}")
+                systems = sorted(
+                    {
+                        variant[0]
+                        for variant in desc_variants
+                        if all(part in _KNOWN_MISSION_SYSTEMS for part in variant[0].split(" ", 1)[0].split("/"))
+                    }
+                )
+                if systems:
+                    details_lines.append(f"<EM4>Systems:</EM4> {', '.join(systems)}")
                 details_lines.extend(_mission_requirement_lines(desc_requirements))
 
                 if all_difficulties:

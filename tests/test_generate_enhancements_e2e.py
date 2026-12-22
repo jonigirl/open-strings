@@ -37,6 +37,14 @@ def _armor(key: str, emission: str, weighted: str = "0") -> str:
     )
 
 
+def _magazine(key: str, occupancy: str) -> str:
+    return (
+        f'<EntityClassDefinition.Magazine><Localization Description="@{key}"/>'
+        f'<inventoryOccupancyVolume><SMicroCargoUnit microSCU="{occupancy}"/></inventoryOccupancyVolume>'
+        "</EntityClassDefinition.Magazine>"
+    )
+
+
 @pytest.fixture
 def forge(tmp_path):
     forge_dir = tmp_path / "dataforge"
@@ -46,12 +54,22 @@ def forge(tmp_path):
     _write(human / "starwear" / "helmet" / "set_helmet.xml", _armor("shared_set_desc", "2"))
     _write(human / "armor" / "core.xml", _armor("core_desc", "30", weighted="46.6"))
     _write(
+        human / "armor" / "occupied.xml",
+        '<EntityClassDefinition.Occupied><Localization Description="@occupied_desc"/>'
+        '<inventoryOccupancyVolume><SMicroCargoUnit microSCU="26000"/></inventoryOccupancyVolume>'
+        "</EntityClassDefinition.Occupied>",
+    )
+    _write(
         records / "entities" / "scitem" / "weapons" / "fps_weapons" / "rifle.xml",
         '<EntityClassDefinition.Rifle><Localization Description="@rifle_desc"/><fireActions>'
         '<SWeaponActionFireRapidParams name="Rapid" fireRate="375"/>'
         '<SWeaponActionFireSingleParams name="Single" fireRate="300"/>'
         "</fireActions></EntityClassDefinition.Rifle>",
     )
+    magazines = records / "entities" / "scitem" / "weapons" / "magazines"
+    _write(magazines / "rifle_mag.xml", _magazine("magazine_desc", "400"))
+    _write(magazines / "conflicting_mag_a.xml", _magazine("ambiguous_mag_desc", "400"))
+    _write(magazines / "conflicting_mag_b.xml", _magazine("ambiguous_mag_desc", "600"))
     modifier_dir = records / "entities" / "scitem" / "weapons" / "weapon_modifier"
     _write(
         modifier_dir / "klwe_ubarrel_flsh_s1.xml",
@@ -88,7 +106,9 @@ def forge(tmp_path):
     base_ini = tmp_path / "out" / "base.ini"
     base_ini.parent.mkdir()
     base_ini.write_text(
-        "shared_set_desc=Shared set\ncore_desc=Core armor\nrifle_desc=Rifle\nflashlight_desc=Flashlight\n"
+        "shared_set_desc=Shared set\ncore_desc=Core armor\noccupied_desc=Occupied armor\n"
+        "rifle_desc=Rifle\nmagazine_desc=Battery\\nCapacity: 55\\n\nambiguous_mag_desc=Ambiguous magazine\n"
+        "flashlight_desc=Flashlight\n"
         "intake_desc=Stock intake\ntank_desc=Stock tank\n",
         encoding="utf-8",
     )
@@ -115,7 +135,11 @@ def test_generator_main_writes_armor_and_weapon_outputs(gen_module, forge):
 
     assert "shared_set_desc" not in armor
     assert "Weighted Reduction: 46.6" in armor["core_desc"]
+    assert "Inventory Space: 26,000 microSCU" in armor["occupied_desc"]
     assert "Fire Rate: Auto 375 / Semi-Auto 300 RPM" in weapons["rifle_desc"]
+    assert "Capacity: 55" in weapons["magazine_desc"]
+    assert "Inventory Space: 400 microSCU" in weapons["magazine_desc"]
+    assert "ambiguous_mag_desc" not in weapons
     assert "Narrow Beam: Radius: 35 m  |  Intensity: 3  |  Colour: Blue" in attachments["flashlight_desc"]
     assert all(text for text in outputs.values())
 

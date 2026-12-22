@@ -315,6 +315,30 @@ def test_fps_armor_formatter_outputs_signature_stats(gen_module):
     assert "Damage Reduction:" not in out
 
 
+def test_inventory_occupancy_formatter_shows_micro_scu(gen_module):
+    root = _xml(
+        '<Entity><inventoryOccupancyVolume><SMicroCargoUnit microSCU="26000.0" /></inventoryOccupancyVolume></Entity>'
+    )
+
+    assert gen_module._enh_formatters.enhancements_inventory_occupancy(root) == "Inventory Space: 26,000 microSCU"
+
+
+def test_inventory_occupancy_formatter_omits_missing_and_zero_values(gen_module):
+    assert gen_module._enh_formatters.enhancements_inventory_occupancy(_xml("<Entity />")) == ""
+    root = _xml(
+        '<Entity><inventoryOccupancyVolume><SMicroCargoUnit microSCU="0" /></inventoryOccupancyVolume></Entity>'
+    )
+    assert gen_module._enh_formatters.enhancements_inventory_occupancy(root) == ""
+
+
+def test_fps_armor_formatter_includes_inventory_occupancy(gen_module):
+    root = _xml(
+        '<Entity><inventoryOccupancyVolume><SMicroCargoUnit microSCU="7000" /></inventoryOccupancyVolume></Entity>'
+    )
+
+    assert "Inventory Space: 7,000 microSCU" in gen_module.enhancements_fps_armor(root)
+
+
 _RESISTANCE_XML = """
 <DamageResistanceMacro.UndersuitArmor __type="DamageResistanceMacro" __ref="res-ref">
   <damageResistance>
@@ -501,6 +525,10 @@ def test_shield_formatter_outputs_core_stats(gen_module):
               <SShieldResistance Min="0.1" Max="0.2" />
               <SShieldResistance Min="-0.7" Max="-0.3" />
             </ShieldResistance>
+            <ShieldAbsorption>
+              <SShieldAbsorption Min="0" Max="0.8" />
+              <SShieldAbsorption Min="1" Max="1" />
+            </ShieldAbsorption>
           </SCItemShieldGeneratorParams>
           <ItemResourceDeltaGeneration>
             <consumption resource="Power"><resourceAmountPerSecond><SPowerSegmentResourceUnit units="5.5" /></resourceAmountPerSecond></consumption>
@@ -515,6 +543,7 @@ def test_shield_formatter_outputs_core_stats(gen_module):
     assert "Max HP:" in out
     assert "Downed Delay:" in out
     assert "Resist:" in out
+    assert "Physical Absorption: 0% - 80%" in out
     assert "Signatures:" in out
     assert "Power Draw:" in out
     assert "Component HP:" in out
@@ -531,6 +560,7 @@ def test_shield_formatter_handles_missing_optional_blocks(gen_module):
     out = gen_module.enhancements_shield(root)
     assert "Max HP:" in out
     assert "Resist:" not in out
+    assert "Physical Absorption:" not in out
 
 
 def test_missile_formatter_outputs_core_metrics(gen_module):
@@ -1296,6 +1326,85 @@ def test_weapon_formatter_counts_only_selectable_fire_modes(gen_module):
     assert "Fire Rate: Burst 600 / Semi-Auto 60 RPM" in out
 
 
+def test_weapon_formatter_reports_shot_heat_and_alternate_heat_cost(gen_module):
+    root = _xml(
+        """
+        <Entity>
+          <SWeaponSimplifiedHeatParams overheatTemperature="100" coolingPerSecond="10"
+            timeTillCoolingStarts="3.5" />
+          <fireActions>
+            <SWeaponActionFireRapidParams name="Rapid" fireRate="560" heatPerShot="5">
+              <launchParams><SProjectileLauncher heatCost="0" /></launchParams>
+            </SWeaponActionFireRapidParams>
+            <SWeaponActionFireSingleParams name="Single" fireRate="222" heatPerShot="0">
+              <launchParams><SProjectileLauncher heatCost="40" /></launchParams>
+            </SWeaponActionFireSingleParams>
+          </fireActions>
+        </Entity>
+        """
+    )
+
+    out = gen_module.enhancements_weapon(root, {}, {}, None)
+
+    assert "Heat: Auto 5/shot  |  Overheat: 100  |  Cooling: 10/s after 3.5s" in out
+    assert "Heat Cost: Semi-Auto 40/shot" in out
+
+
+def test_weapon_formatter_preserves_trailing_zero_in_shot_heat(gen_module):
+    root = _xml(
+        """
+        <Entity>
+          <SWeaponSimplifiedHeatParams overheatTemperature="100" />
+          <fireActions>
+            <SWeaponActionFireRapidParams name="Rapid" heatPerShot="10" />
+          </fireActions>
+        </Entity>
+        """
+    )
+
+    out = gen_module.enhancements_weapon(root, {}, {}, None)
+
+    assert "Heat: Auto 10/shot" in out
+
+
+def test_weapon_formatter_reports_heat_gated_fire_rate_and_spinup(gen_module):
+    root = _xml(
+        """
+        <Entity>
+          <SWeaponSimplifiedHeatParams overheatTemperature="100" coolingPerSecond="10"
+            timeTillCoolingStarts="1" />
+          <fireActions>
+            <SWeaponActionFireRapidParams name="Rapid" fireRate="600" heatPerShot="2.3">
+              <launchParams><SProjectileLauncher heatCost="0" /></launchParams>
+            </SWeaponActionFireRapidParams>
+            <SWeaponActionDynamicConditionParams localisedName="@LOC_PLACEHOLDER">
+              <conditionalWeaponActions>
+                <SConditionalWeaponAction>
+                  <condition><SWeaponConditionHeatLevel><comparer mode="Greater" value="0.4" /></SWeaponConditionHeatLevel></condition>
+                  <weaponAction>
+                    <SWeaponActionFireRapidParams name="Rapid" fireRate="222" heatPerShot="0">
+                      <launchParams><SProjectileLauncher heatCost="20" /></launchParams>
+                    </SWeaponActionFireRapidParams>
+                  </weaponAction>
+                </SConditionalWeaponAction>
+              </conditionalWeaponActions>
+              <defaultWeaponAction>
+                <SWeaponActionFireRapidParams name="Rapid" fireRate="300" heatPerShot="2.3"
+                  spinUpTime="1" />
+              </defaultWeaponAction>
+            </SWeaponActionDynamicConditionParams>
+          </fireActions>
+        </Entity>
+        """
+    )
+
+    out = gen_module.enhancements_weapon(root, {}, {}, None)
+
+    assert "Fire Rate: Auto 600 / Auto (1 s spin-up) 300 RPM" in out
+    assert "Heat: Auto 2.3/shot" in out
+    assert "Heat-gated fire: 222 RPM when heat level > 0.4; 20 heat/shot" in out
+
+
 def test_fps_armor_formatter_keeps_fractional_precision(gen_module):
     root = _xml(
         """
@@ -1521,6 +1630,49 @@ def test_generated_mission_details_include_career_intro_contract(gen_module, tmp
     output = gen_module.parse_ini(tmp_path / "mission_rewards_enhancements.ini")
     assert output["intro_desc"].startswith("Intro description")
     assert "Personal cooldown after success:</EM4> 20 min" in output["intro_desc"]
+
+
+def test_contract_generator_uses_handler_strings_and_explicit_system(gen_module, tmp_path):
+    forge = tmp_path / "forge"
+    contractgen_dir = forge / "raw" / "libs" / "foundry" / "records" / "contracts" / "contractgenerator"
+    contractgen_dir.mkdir(parents=True)
+    (contractgen_dir / "bounty_career.xml").write_text(
+        """
+        <Root>
+          <ContractGeneratorHandler_Career debugName="BountyHuntersGuild_CareerBoard_Regional">
+            <contractParams>
+              <stringParamOverrides>
+                <ContractStringParam param="Title" value="@bounty_title" />
+                <ContractStringParam param="Description" value="@bounty_desc" />
+              </stringParamOverrides>
+            </contractParams>
+            <CareerContract debugName="CB_MG_R_BountyHuntersGuild_Bounty_VeryEasy_Planet">
+              <paramOverrides>
+                <propertyOverrides>
+                  <MissionProperty extendedTextToken="System">
+                    <value>
+                      <MissionPropertyValue_StringHash>
+                        <options>
+                          <MissionPropertyValueOption_StringHash value="Nyx" textId="@Nyx_Star" />
+                        </options>
+                      </MissionPropertyValue_StringHash>
+                    </value>
+                  </MissionProperty>
+                </propertyOverrides>
+              </paramOverrides>
+            </CareerContract>
+          </ContractGeneratorHandler_Career>
+        </Root>
+        """,
+        encoding="utf-8",
+    )
+    base_ini = tmp_path / "base.ini"
+    base_ini.write_text("bounty_title=Verified bounty\nbounty_desc=Bounty description", encoding="utf-8")
+
+    gen_module.main(base_ini, forge, categories={"mission_rewards"}, max_workers=1)
+
+    output = gen_module.parse_ini(tmp_path / "mission_rewards_enhancements.ini")
+    assert "Systems:</EM4> Nyx" in output["bounty_desc"]
 
 
 def test_generated_mission_details_include_linear_pvp_and_tutorial_contracts(gen_module, tmp_path):
